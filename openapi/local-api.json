@@ -16328,6 +16328,7 @@
             "type": "string",
             "enum": [
               "llama",
+              "maya",
               "sglang",
               "python-asr",
               "python-tts",
@@ -16340,14 +16341,20 @@
             "enum": [
               "",
               "llama",
+              "maya",
               "sglang"
             ],
-            "description": "Backend pinned for this model; empty follows the format default (GGUF -> llama, native Safetensors -> SGLang when available, otherwise llama.cpp conversion)."
+            "description": "Backend pinned for this model; empty follows the format default (compatible Linux NVIDIA GGUF -> Maya, other GGUF -> llama, native Safetensors -> SGLang when available, otherwise llama.cpp conversion)."
+          },
+          "backend_reason": {
+            "type": "string",
+            "description": "Reason the automatic GGUF selection uses a fallback."
           },
           "effective_backend": {
             "type": "string",
             "enum": [
               "llama",
+              "maya",
               "sglang"
             ],
             "description": "Backend a load would use right now. It can differ from backend when the setting is automatic or a persisted dtype keeps the model on llama.cpp."
@@ -16391,6 +16398,7 @@
               "",
               "auto",
               "llama",
+              "maya",
               "sglang"
             ],
             "description": "Inference backend. Empty or auto follows the format default. An explicit sglang is accepted only for native Safetensors weights on a Linux host with SGLang installed; it fails with the availability reason instead of converting the model to GGUF."
@@ -20793,6 +20801,7 @@
             "type": "string",
             "enum": [
               "llama",
+              "maya",
               "sglang"
             ]
           },
@@ -21859,6 +21868,7 @@
               "",
               "auto",
               "llama",
+              "maya",
               "sglang"
             ],
             "description": "Inference backend for a chat deployment. Empty follows the format default. SGLang is text-generation only and requires native Safetensors weights; a worker without SGLang fails the deployment with the runtime reason."
@@ -21926,6 +21936,7 @@
             "type": "string",
             "enum": [
               "llama",
+              "maya",
               "sglang"
             ]
           },
@@ -22096,6 +22107,7 @@
               "",
               "auto",
               "llama",
+              "maya",
               "sglang"
             ],
             "description": "Inference backend. Editable only while the deployment is stopped, like the other runtime settings."
@@ -22158,6 +22170,7 @@
             "type": "string",
             "enum": [
               "llama",
+              "maya",
               "sglang"
             ]
           },
@@ -22400,6 +22413,7 @@
             "type": "string",
             "enum": [
               "llama",
+              "maya",
               "sglang"
             ]
           },

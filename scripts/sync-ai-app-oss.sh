@@ -219,36 +219,10 @@ oss_put_object() {
     -u all_proxy
     -u ALL_PROXY
     "${PYTHON_BIN}"
-    -
-    "${file_path}"
-    "${object_key}"
-    "${content_type}"
+    "${REPO_ROOT}/scripts/oss_mirror.py"
+    "${file_path}" "${object_key}" "${content_type}"
   )
-  "${cmd[@]}" <<'PY' >/dev/null
-import os
-import sys
-
-import oss2
-
-file_path, object_key, content_type = sys.argv[1:4]
-endpoint = os.environ["STARHUB_OSS_ENDPOINT"]
-bucket_name = os.environ["STARHUB_OSS_PUBLIC_BUCKET"]
-access_key = os.environ["STARHUB_OSS_ACCESS_KEY_ID"]
-access_secret = os.environ["STARHUB_OSS_ACCESS_KEY_SECRET"]
-
-if endpoint.startswith(("http://", "https://")):
-    endpoint = endpoint.split("://", 1)[1]
-
-auth = oss2.Auth(access_key, access_secret)
-bucket = oss2.Bucket(auth, endpoint, bucket_name)
-headers = {}
-if content_type:
-    headers["Content-Type"] = content_type
-
-result = bucket.put_object_from_file(object_key, file_path, headers=headers)
-if getattr(result, "status", None) not in (200, 201):
-    raise SystemExit(f"unexpected OSS status for {object_key}: {getattr(result, 'status', 'unknown')}")
-PY
+  "${cmd[@]}" >/dev/null
 }
 
 resolve_public_base_url() {

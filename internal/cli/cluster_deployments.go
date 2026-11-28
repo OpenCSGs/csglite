@@ -41,7 +41,7 @@ func newDeploymentCreateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&spec.Revision, "revision", "main", "repository revision")
 	cmd.Flags().StringVar(&spec.Kind, "kind", "chat", "chat or embedding")
 	cmd.Flags().StringVar(&spec.Quant, "quant", "", "GGUF quantization")
-	cmd.Flags().StringVar(&spec.Backend, "backend", "", "inference backend (auto, llama or sglang)")
+	cmd.Flags().StringVar(&spec.Backend, "backend", "", "inference backend (auto, llama, maya or sglang)")
 	cmd.Flags().IntVar(&spec.NumCtx, "num-ctx", 4096, "context length")
 	cmd.Flags().IntVar(&spec.NumParallel, "num-parallel", 1, "parallel slots")
 	cmd.Flags().IntVar(&spec.NGPULayers, "n-gpu-layers", -1, "GPU layers (-1 for automatic, 0 for CPU)")

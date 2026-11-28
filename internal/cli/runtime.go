@@ -6,7 +6,10 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/opencsgs/csglite/internal/config"
 	"github.com/opencsgs/csglite/internal/imagegen"
+	"github.com/opencsgs/csglite/internal/inference"
+	"github.com/opencsgs/csglite/internal/mayaruntime"
 	"github.com/spf13/cobra"
 )
 
@@ -53,13 +56,30 @@ installed and latest Diffusers versions. upgrade reinstalls a runtime's
 packages at their latest versions, which is how to pick up a newly released
 Diffusers that a model needs (for example Qwen-Image-2.1).`,
 	}
-	cmd.AddCommand(newRuntimeStatusCmd(), newRuntimeUpgradeCmd())
+	cmd.AddCommand(newRuntimeStatusCmd(), newRuntimeUpgradeCmd(), &cobra.Command{
+		Use: "install-maya", Short: "Install the managed Linux NVIDIA Maya runtime", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cfg, err := config.Load()
+			if err != nil {
+				return err
+			}
+			if err = mayaruntime.Install(cmd.Context(), cfg.StorageDir()); err != nil {
+				return err
+			}
+			installed, _, err := mayaruntime.Installed(cfg.StorageDir())
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Maya %s is installed.\n", installed.Tag)
+			return nil
+		},
+	})
 	return cmd
 }
 
 func newRuntimeStatusCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "status [image|asr|tts]",
+		Use:   "status [image|asr|tts|maya]",
 		Short: "Show Python runtime status",
 		Long: `Show whether the local Python runtimes are ready to serve models.
 
@@ -68,6 +88,18 @@ and text-to-speech. The image runtime also reports the installed Diffusers
 version and the latest version available from the configured package index.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 1 && strings.EqualFold(args[0], "maya") {
+				cfg, err := config.Load()
+				if err != nil {
+					return err
+				}
+				capability := inference.MayaCapability(cfg.StorageDir())
+				fmt.Fprintf(cmd.OutOrStdout(), "Maya %s\nInstalled: %t\nAvailable: %t\n", capability.Version, capability.Installed, capability.Available)
+				if capability.Reason != "" {
+					fmt.Fprintln(cmd.OutOrStdout(), capability.Reason)
+				}
+				return nil
+			}
 			return runRuntimeStatus(cmd.Context(), args)
 		},
 	}

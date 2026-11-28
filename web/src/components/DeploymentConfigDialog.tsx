@@ -78,6 +78,7 @@ export function DeploymentConfigDialog({ deployment, allowed, supportsKeepAlive,
           <select class={inputClass} value={draft.backend || ""} onInput={e => patch({ backend: e.currentTarget.value as ClusterDeploymentConfig["backend"] })}>
             <option value="">{t("deployments.backendAuto")}</option>
             <option value="llama" disabled={!enginesKnown || (llama ? !llamaAvailable : false)}>{t("deployments.backendLlama")}</option>
+            {deployment.backend === "maya" && <option value="maya">{t("lib.runBackendMaya")}</option>}
             <option value="sglang" disabled={!enginesKnown || !sglangEligible || !sglangAvailable}>{t("deployments.backendSGLang")}{sglang?.version ? ` ${sglang.version}` : ""}</option>
           </select>
         </label>}

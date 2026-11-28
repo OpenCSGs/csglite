@@ -186,6 +186,9 @@ func (h *clusterHost) StartDeployment(ctx context.Context, d cluster.Deployment,
 	}
 	backend := strings.ToLower(strings.TrimSpace(d.Backend))
 	if d.Kind == "embedding" {
+		if backend == inference.MayaBackend {
+			return errors.New("Maya does not serve embeddings")
+		}
 		if backend == inference.SGLangBackend {
 			return errors.New("the SGLang backend serves text generation and chat only")
 		}
@@ -222,12 +225,20 @@ func (h *clusterHost) StartDeployment(ctx context.Context, d cluster.Deployment,
 	progress := func(step string, current, total int) {
 		report(cluster.DeploymentStatus{Phase: "loading", Detail: step, Size: lm.Size})
 	}
-	effectiveBackend := inference.EffectiveBackend(dir, &copyModel, backend, d.Quant)
+	effectiveBackend := inference.EffectiveBackend(dir, &copyModel, backend, d.Quant, h.s.storageRoot)
+	if effectiveBackend == inference.MayaBackend {
+		if optionErr := inference.ValidateMayaOptions(d.NumCtx, d.NumParallel, d.NGPULayers, "", "", inference.SpeculativeConfig{}); optionErr != nil {
+			if backend == inference.MayaBackend {
+				return optionErr
+			}
+			effectiveBackend = inference.LlamaBackend
+		}
+	}
 	var engine inference.Engine
 	if d.Kind == "embedding" {
 		engine, err = loadEmbeddingEngineWithProgress(dir, &copyModel, progress, false, d.NumCtx, d.NumParallel, d.NGPULayers, "", "", d.Quant)
-	} else if effectiveBackend == inference.SGLangBackend {
-		engine, err = loadEngineWithBackendSpeculativeProgress(dir, &copyModel, progress, false, d.NumCtx, d.NumParallel, d.NGPULayers, "", "", d.Quant, inference.EngineBackendOptions{Backend: backend, StorageRoot: h.s.storageRoot, Context: ctx, ModelIdentity: d.Repository, SGLangArgs: d.SGLangArgs}, inference.SpeculativeConfig{})
+	} else if effectiveBackend == inference.SGLangBackend || effectiveBackend == inference.MayaBackend {
+		engine, err = loadEngineWithBackendSpeculativeProgress(dir, &copyModel, progress, false, d.NumCtx, d.NumParallel, d.NGPULayers, "", "", d.Quant, inference.EngineBackendOptions{Backend: effectiveBackend, StorageRoot: h.s.storageRoot, Context: ctx, ModelIdentity: d.Repository, SGLangArgs: d.SGLangArgs}, inference.SpeculativeConfig{})
 	} else {
 		engine, err = loadEngineWithProgress(dir, &copyModel, progress, false, d.NumCtx, d.NumParallel, d.NGPULayers, "", "", d.Quant)
 	}

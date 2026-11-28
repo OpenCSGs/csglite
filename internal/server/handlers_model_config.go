@@ -217,7 +217,23 @@ func (s *Server) handleModelConfigUpdateForID(w http.ResponseWriter, r *http.Req
 	}
 	if mergedBackend != "" || mergedDType != "" {
 		lm, _ := s.manager.Get(modelID)
-		if _, err := inference.ResolveEngineBackend(modelDir, lm, mergedBackend, mergedDType); err != nil {
+		if _, err := inference.ResolveEngineBackend(modelDir, lm, mergedBackend, mergedDType, s.storageRoot); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+
+	if mergedBackend == inference.MayaBackend {
+		contextLength, parallel := current.NumCtx, current.NumParallel
+		if req.NumCtx != nil {
+			contextLength = numCtx
+		}
+		if req.NumParallel != nil {
+			parallel = numParallel
+		}
+		contextLength = inference.ResolveNumCtxWithModelSetting(modelDir, 0, contextLength, s.cfg.Inference.LlamaUseModelMaxCtx)
+		parallel = inference.ResolveNumParallelWithModelSetting(0, parallel, s.cfg.Inference.LlamaNumParallel)
+		if err := inference.ValidateMayaOptions(contextLength, parallel, -1, "", "", inference.SpeculativeConfig{}); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -267,7 +283,7 @@ func (s *Server) modelConfigResponse(modelID, modelDir string) api.ModelConfigRe
 	lm, _ := s.manager.Get(modelID)
 	backend := s.modelBackendSetting(modelID)
 	dtype := s.modelDTypeSetting(modelID)
-	effectiveBackend := inference.EffectiveBackend(modelDir, lm, backend, dtype)
+	effectiveBackend, reason := inference.EffectiveBackendWithReason(modelDir, lm, backend, dtype, s.storageRoot)
 	runtimeKind := s.modelRuntimeKind(modelID)
 	defaultKeepAlive := defaultKeepAliveForRuntime(runtimeKind)
 	if !keepAliveSet {
@@ -289,7 +305,15 @@ func (s *Server) modelConfigResponse(modelID, modelDir string) api.ModelConfigRe
 		Runtime:              runtimeKind,
 		Backend:              backend,
 		EffectiveBackend:     effectiveBackend,
+		BackendReason:        reason,
 		Backends:             s.inferenceRuntimeCapabilities(),
+	}
+	if effectiveBackend == inference.MayaBackend && backend == "" {
+		if err := inference.ValidateMayaOptions(response.EffectiveNumCtx, response.EffectiveNumParallel, -1, "", "", inference.SpeculativeConfig{}); err != nil {
+			response.EffectiveBackend = inference.LlamaBackend
+			response.Runtime = api.ModelRuntimeLlama
+			response.BackendReason = err.Error()
+		}
 	}
 	if effectiveBackend == inference.SGLangBackend {
 		resolvedParallel := inference.ResolveSGLangNumParallel(0, parallelSetting, s.cfg.Inference.LlamaNumParallel)
@@ -335,7 +359,10 @@ func (s *Server) modelRuntimeKind(modelID string) string {
 	default:
 		if modelDir, err := s.manager.ModelPath(modelID); err == nil {
 			lm, _ := s.manager.Get(modelID)
-			if inference.EffectiveBackend(modelDir, lm, s.modelBackendSetting(modelID), s.modelDTypeSetting(modelID)) == inference.SGLangBackend {
+			switch inference.EffectiveBackend(modelDir, lm, s.modelBackendSetting(modelID), s.modelDTypeSetting(modelID), s.storageRoot) {
+			case inference.MayaBackend:
+				return inference.MayaBackend
+			case inference.SGLangBackend:
 				return api.ModelRuntimeSGLang
 			}
 		}

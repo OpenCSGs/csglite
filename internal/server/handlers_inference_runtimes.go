@@ -39,7 +39,7 @@ func apiRuntimeCapability(capability inference.RuntimeCapability) api.InferenceR
 // can actually start, waiting for SGLang detection when a definitive answer
 // matters (model settings and backend validation).
 func (s *Server) inferenceRuntimeCapabilities() []api.InferenceRuntimeCapability {
-	capabilities := inference.RuntimeCapabilities()
+	capabilities := inference.RuntimeCapabilities(s.storageRoot)
 	counts := s.engineRunningCounts()
 	out := make([]api.InferenceRuntimeCapability, 0, len(capabilities))
 	for _, capability := range capabilities {
@@ -51,7 +51,7 @@ func (s *Server) inferenceRuntimeCapabilities() []api.InferenceRuntimeCapability
 
 // inferenceRuntimeCapabilitiesCached never waits for a pending SGLang probe.
 func (s *Server) inferenceRuntimeCapabilitiesCached() []api.InferenceRuntimeCapability {
-	capabilities := inference.RuntimeCapabilitiesCached()
+	capabilities := inference.RuntimeCapabilitiesCached(s.storageRoot)
 	counts := s.engineRunningCounts()
 	out := make([]api.InferenceRuntimeCapability, 0, len(capabilities))
 	for _, capability := range capabilities {
@@ -88,7 +88,7 @@ func (s *Server) engineRunningCounts() map[string]int {
 // a pending runtime probe.
 func (s *Server) Engines() []cluster.EngineStatus {
 	counts := s.engineRunningCounts()
-	capabilities := inference.RuntimeCapabilitiesCached()
+	capabilities := inference.RuntimeCapabilitiesCached(s.storageRoot)
 	out := make([]cluster.EngineStatus, 0, len(capabilities))
 	for _, capability := range capabilities {
 		status := cluster.EngineStatus{

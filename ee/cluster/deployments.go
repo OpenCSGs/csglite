@@ -281,9 +281,12 @@ func validateDeployment(d DeploymentSpec) error {
 		return errors.New("kind must be chat or embedding")
 	}
 	switch strings.ToLower(strings.TrimSpace(d.Backend)) {
-	case "", "auto", "llama", "sglang":
+	case "", "auto", "llama", "maya", "sglang":
 	default:
-		return errors.New("backend must be llama, sglang, or empty for automatic")
+		return errors.New("backend must be llama, maya, sglang, or empty for automatic")
+	}
+	if normalizeDeploymentBackend(d.Backend) == "maya" && d.Kind != "chat" {
+		return errors.New("Maya serves chat deployments only")
 	}
 	if strings.EqualFold(strings.TrimSpace(d.Backend), "sglang") && d.Kind != "chat" {
 		return errors.New("the SGLang backend serves text generation and chat only")
@@ -758,6 +761,9 @@ func (m *Manager) createDeploymentWithMemory(spec DeploymentSpec, minimumMemory 
 			}
 		}
 		return Deployment{}, fmt.Errorf("llama.cpp is not available on the target node: %s", reason)
+	}
+	if spec.Backend == "maya" && (st == nil || !engineReportedAndAvailable(st.Engines, "maya")) {
+		return Deployment{}, errors.New("target node did not report an available Maya runtime")
 	}
 	if spec.Backend == "sglang" {
 		if st == nil || len(st.Engines) == 0 {

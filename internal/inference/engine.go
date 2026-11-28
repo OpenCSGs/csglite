@@ -183,9 +183,24 @@ func loadEngineWithProgressMode(modelDir string, lm *model.LocalModel, progress 
 	}
 	log.Printf("INFERENCE %s: resolving model engine in %s dtype=%q backend=%q", modelName, modelDir, dtype, options.Backend)
 
-	resolvedBackend, err := ResolveEngineBackend(modelDir, lm, options.Backend, dtype)
+	if embedding && (options.Backend == "" || options.Backend == "auto") {
+		options.Backend = LlamaBackend
+	}
+	resolvedBackend, err := ResolveEngineBackend(modelDir, lm, options.Backend, dtype, options.StorageRoot)
 	if err != nil {
 		return nil, err
+	}
+	if resolvedBackend == MayaBackend {
+		if embedding {
+			return nil, fmt.Errorf("Maya serves text generation only")
+		}
+		if optionErr := ValidateMayaOptions(numCtx, numParallel, nGPULayers, cacheTypeK, cacheTypeV, speculative); optionErr != nil {
+			if options.Backend == MayaBackend {
+				return nil, optionErr
+			}
+		} else {
+			return newMayaEngine(options.Context, mayaRoot([]string{options.StorageRoot}), modelDir, modelName, dtype, numCtx, numParallel, progress)
+		}
 	}
 	if resolvedBackend == SGLangBackend {
 		if embedding {

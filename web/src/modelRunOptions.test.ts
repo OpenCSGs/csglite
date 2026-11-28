@@ -31,6 +31,14 @@ describe("model run options", () => {
     expect(isSGLangCompatibleDType("q5_k_m")).toBe(false);
   });
 
+  it("keeps Maya GGUF selection while dropping llama.cpp-only options", () => {
+    const result = sanitizeLoadOptionsForBackend({ dtype: "IQ2_XXS", num_ctx: 8192,
+      num_parallel: 2, n_gpu_layers: 40, cache_type_k: "q8_0", cache_type_v: "q8_0",
+      speculative: { types: ["ngram-mod"] } }, "maya");
+    expect(JSON.parse(JSON.stringify(result))).toEqual({ dtype: "IQ2_XXS", num_ctx: 8192, num_parallel: 2 });
+    expect(persistedDTypeForBackend(result.dtype, "maya")).toBe("IQ2_XXS");
+  });
+
   it("leaves llama.cpp options untouched", () => {
     const options = { dtype: "q4_k_m", n_gpu_layers: 40, cache_type_k: "q8_0" };
     expect(sanitizeLoadOptionsForBackend(options, "llama")).toEqual(options);

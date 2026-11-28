@@ -475,10 +475,12 @@ func NormalizeBackend(value string) (string, error) {
 		return "", nil
 	case "llama", "llama.cpp", "llama-cpp", "llamacpp":
 		return LlamaBackend, nil
+	case MayaBackend:
+		return MayaBackend, nil
 	case SGLangBackend, "sglang-native":
 		return SGLangBackend, nil
 	default:
-		return "", fmt.Errorf("unsupported inference backend %q; use llama, sglang, or an empty value for automatic", value)
+		return "", fmt.Errorf("unsupported inference backend %q; use llama, maya, sglang, or an empty value for automatic", value)
 	}
 }
 
@@ -551,28 +553,39 @@ func isTextGenerationModel(modelDir string, lm *model.LocalModel) bool {
 // that it can start. A persisted GGUF dtype/quantization keeps the model on
 // llama.cpp: SGLang cannot serve that quantization, and silently ignoring it
 // would be wrong. An explicit floating dtype does not force llama.cpp.
-func EffectiveBackend(modelDir string, lm *model.LocalModel, requested, dtype string) string {
+func EffectiveBackend(modelDir string, lm *model.LocalModel, requested, dtype string, root ...string) string {
+	backend, _ := EffectiveBackendWithReason(modelDir, lm, requested, dtype, root...)
+	return backend
+}
+
+func EffectiveBackendWithReason(modelDir string, lm *model.LocalModel, requested, dtype string, root ...string) (string, string) {
 	normalized, err := NormalizeBackend(requested)
 	if err != nil {
-		return ""
+		return "", err.Error()
 	}
 	if normalized != "" {
-		return normalized
+		return normalized, ""
 	}
 	format := modelFormatForBackend(modelDir, lm)
+	if format == model.FormatGGUF {
+		if err := mayaCandidate(modelDir, dtype, mayaRoot(root), lm); err != nil {
+			return LlamaBackend, err.Error()
+		}
+		return MayaBackend, ""
+	}
 	if format != model.FormatSafeTensors && format != model.FormatPyTorch {
-		return LlamaBackend
+		return LlamaBackend, ""
 	}
 	if _, _, err := sglangDTypeFromSetting(dtype); err != nil {
-		return LlamaBackend
+		return LlamaBackend, ""
 	}
 	if !isTextGenerationModel(modelDir, lm) {
-		return LlamaBackend
+		return LlamaBackend, ""
 	}
 	if info := SGLangRuntimeInfo(); info.Available || info.Installed || SGLangConfigured() {
-		return SGLangBackend
+		return SGLangBackend, ""
 	}
-	return LlamaBackend
+	return LlamaBackend, ""
 }
 
 // ResolveEngineBackend validates the backend a load asked for. An explicit
@@ -580,13 +593,18 @@ func EffectiveBackend(modelDir string, lm *model.LocalModel, requested, dtype st
 // native weights or a GGUF-only quantization produce an error the caller can
 // show, rather than silently serving a converted model the user did not ask
 // for.
-func ResolveEngineBackend(modelDir string, lm *model.LocalModel, requested, dtype string) (string, error) {
+func ResolveEngineBackend(modelDir string, lm *model.LocalModel, requested, dtype string, root ...string) (string, error) {
 	normalized, err := NormalizeBackend(requested)
 	if err != nil {
 		return "", err
 	}
 	format := modelFormatForBackend(modelDir, lm)
 	switch normalized {
+	case MayaBackend:
+		if err := mayaCandidate(modelDir, dtype, mayaRoot(root), lm); err != nil {
+			return "", err
+		}
+		return MayaBackend, nil
 	case LlamaBackend:
 		return LlamaBackend, nil
 	case SGLangBackend:
@@ -608,6 +626,11 @@ func ResolveEngineBackend(modelDir string, lm *model.LocalModel, requested, dtyp
 		return SGLangBackend, nil
 	}
 	switch format {
+	case model.FormatGGUF:
+		if mayaCandidate(modelDir, dtype, mayaRoot(root), lm) == nil {
+			return MayaBackend, nil
+		}
+		return LlamaBackend, nil
 	case model.FormatSafeTensors, model.FormatPyTorch:
 		if _, _, err := sglangDTypeFromSetting(dtype); err == nil && isTextGenerationModel(modelDir, lm) {
 			info := SGLangRuntimeInfo()
@@ -647,20 +670,20 @@ type RuntimeCapability struct {
 // RuntimeCapabilitiesCached reports every backend without waiting for a
 // pending SGLang probe. Node heartbeats use it so a slow import cannot delay
 // cluster status.
-func RuntimeCapabilitiesCached() []RuntimeCapability {
+func RuntimeCapabilitiesCached(root ...string) []RuntimeCapability {
 	llama := llamaRuntimeCapability()
 	sglang := SGLangRuntime{Reason: "SGLang runtime detection is in progress"}
 	if cached, known := SGLangRuntimeInfoCached(); known {
 		sglang = cached
 	}
-	return []RuntimeCapability{llama, sglangRuntimeCapability(sglang)}
+	return []RuntimeCapability{llama, sglangRuntimeCapability(sglang), mayaCapability(mayaRoot(root), false)}
 }
 
 // RuntimeCapabilities waits for SGLang detection. Model settings and backend
 // validation use it when a definitive answer matters.
-func RuntimeCapabilities() []RuntimeCapability {
+func RuntimeCapabilities(root ...string) []RuntimeCapability {
 	llama := llamaRuntimeCapability()
-	return []RuntimeCapability{llama, sglangRuntimeCapability(SGLangRuntimeInfo())}
+	return []RuntimeCapability{llama, sglangRuntimeCapability(SGLangRuntimeInfo()), MayaCapability(mayaRoot(root))}
 }
 
 func llamaRuntimeCapability() RuntimeCapability {

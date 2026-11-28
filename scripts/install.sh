@@ -1141,6 +1141,24 @@ main() {
     step 6 "$TOTAL_STEPS" "Setting up inference engine..."
     install_llama_server
 
+    if [ "$OS" = linux ] && [ "${CSGHUB_LITE_INSTALL_MAYA:-1}" = 1 ] && command -v nvidia-smi >/dev/null 2>&1; then
+        if [ "$ARCH" = amd64 ]; then
+            if _maya_result=$("$TARGET" runtime install-maya 2>&1); then
+                info "$_maya_result"
+            else
+                warn "$_maya_result"
+                case "$_maya_result" in
+                    *"Maya CUDA libraries unavailable"*'not found'*)
+                        if [ "${CSGHUB_LITE_AUTO_INSTALL_CUDA_LIBS:-1}" = 1 ] && try_install_cuda_libraries 12-9; then
+                            "$TARGET" runtime install-maya || warn "Retry with: $TARGET runtime install-maya"
+                        fi ;;
+                esac
+            fi
+        else
+            info "No Maya runtime package for Linux/$ARCH yet."
+        fi
+    fi
+
     # Start API server in background by default after install
     start_csghub_lite_server "$TARGET"
 

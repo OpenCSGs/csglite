@@ -132,11 +132,11 @@ export interface ModelConfigResponse {
   // for a model served by a Python runtime, and the pipeline tag cannot say
   // which one it is: an embedding model runs on llama.cpp when its weights
   // convert to GGUF and in the Python runtime when they do not.
-  runtime?: "llama" | "sglang" | "python-asr" | "python-tts" | "diffusers";
+  runtime?: "llama" | "sglang" | "maya" | "python-asr" | "python-tts" | "diffusers";
   // Backend pinned for this model; "" follows the format default.
-  backend?: "" | "llama" | "sglang";
+  backend?: "" | "llama" | "sglang" | "maya";
   // Backend a load would use right now.
-  effective_backend?: "llama" | "sglang";
+  effective_backend?: "llama" | "sglang" | "maya";
   // Which runtimes this machine can actually start.
   backends?: InferenceRuntimeCapability[];
   // SGLang plan and function-calling capability, present only when SGLang is
@@ -151,7 +151,7 @@ export interface InferenceEngineDevice {
 }
 
 export interface InferenceRuntimeCapability {
-  backend: "llama" | "sglang";
+  backend: "llama" | "sglang" | "maya";
   known: boolean;
   installed: boolean;
   available: boolean;
@@ -171,7 +171,7 @@ export interface InferenceRuntimeCapability {
 // same installed/available/running triple.
 export interface ClusterEngineStatus {
   deployment_args?: boolean;
-  name: "llama" | "sglang";
+  name: "llama" | "sglang" | "maya";
   known: boolean;
   installed: boolean;
   available: boolean;
@@ -1443,7 +1443,7 @@ export interface ModelConfigUpdate {
   num_parallel?: number;
   dtype?: string;
   keep_alive?: string;
-  backend?: "" | "auto" | "llama" | "sglang";
+  backend?: "" | "auto" | "llama" | "sglang" | "maya";
 }
 
 // Every setting is optional: omitting one leaves the saved value untouched, so
@@ -3380,7 +3380,7 @@ export interface ClusterGPUStatus {
 }
 
 export interface ClusterNodeModelStatus {
-  engine_backend?: "llama" | "sglang";
+  engine_backend?: "llama" | "sglang" | "maya";
   engine_plan?: EnginePlanStatus;
   typed_decisions?: boolean;
   decision_only?: boolean;
@@ -3933,13 +3933,13 @@ export interface ClusterDeploymentSpec {
   sglang_args?: string;
   name: string; node_uuid?: string; repository: string; artifact_source: string;
   revision: string; quant: string; kind: "chat" | "embedding";
-  backend?: "" | "auto" | "llama" | "sglang";
+  backend?: "" | "auto" | "llama" | "sglang" | "maya";
   num_ctx: number; num_parallel: number; n_gpu_layers: number; keep_alive?: string;
 }
 export interface ClusterDeployment extends ClusterDeploymentSpec {
   id: string; node_uuid: string; controller_uuid: string; generation: number; desired: "running" | "stopped" | "deleted";
   created_at: string;
-  status: { phase: string; error?: string; detail?: string; completed_bytes?: number; total_bytes?: number; speed_bytes_per_sec?: number; size?: number; engine_backend?: "llama" | "sglang"; engine_plan?: EnginePlanStatus; updated_at: string };
+  status: { phase: string; error?: string; detail?: string; completed_bytes?: number; total_bytes?: number; speed_bytes_per_sec?: number; size?: number; engine_backend?: "llama" | "sglang" | "maya"; engine_plan?: EnginePlanStatus; updated_at: string };
 }
 export interface ClusterDeploymentCreateRequest extends ClusterDeploymentSpec {
   minimum_memory_bytes?: number;

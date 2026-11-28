@@ -13,15 +13,15 @@ export function isSGLangCompatibleDType(dtype?: string): boolean {
   return SGLANG_DTYPE_NAMES.has((dtype || "").trim().toLowerCase());
 }
 
-/** Remove llama.cpp-only load options when SGLang is the effective backend. */
+/** Remove llama.cpp-only load options when a native backend manages GPU placement. */
 export function sanitizeLoadOptionsForBackend(
   options: LoadModelOptions,
-  effectiveBackend: "llama" | "sglang" | "",
+  effectiveBackend: "llama" | "sglang" | "maya" | "",
 ): LoadModelOptions {
-  if (effectiveBackend !== "sglang") return options;
+  if (effectiveBackend !== "sglang" && effectiveBackend !== "maya") return options;
   return {
     ...options,
-    dtype: isSGLangCompatibleDType(options.dtype) ? options.dtype : undefined,
+    dtype: effectiveBackend === "maya" || isSGLangCompatibleDType(options.dtype) ? options.dtype : undefined,
     n_gpu_layers: undefined,
     cache_type_k: undefined,
     cache_type_v: undefined,
@@ -30,7 +30,7 @@ export function sanitizeLoadOptionsForBackend(
 }
 
 /** The dtype to persist after a backend change. */
-export function persistedDTypeForBackend(dtype: string | undefined, effectiveBackend: "llama" | "sglang" | ""): string {
+export function persistedDTypeForBackend(dtype: string | undefined, effectiveBackend: "llama" | "sglang" | "maya" | ""): string {
   if (effectiveBackend !== "sglang") return dtype || "";
   return isSGLangCompatibleDType(dtype) ? (dtype || "") : "";
 }

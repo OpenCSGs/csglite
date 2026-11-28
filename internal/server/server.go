@@ -1066,6 +1066,9 @@ func (s *Server) getOrLoadEngineFullMode(modelID string, progress inference.Conv
 	requestedBackend := s.modelBackendSetting(modelID)
 	loadBackend := requestedBackend
 	if mode == engineModeEmbed {
+		if requestedBackend == inference.MayaBackend {
+			return nil, fmt.Errorf("Maya does not serve embeddings")
+		}
 		if requestedBackend == inference.SGLangBackend {
 			return nil, fmt.Errorf("SGLang backend serves text generation and chat only; model %q uses the embedding runtime", modelID)
 		}
@@ -1154,7 +1157,16 @@ func (s *Server) getOrLoadEngineFullMode(modelID string, progress inference.Conv
 	// llama.cpp defaults, which would either reserve an unbounded KV pool or
 	// ignore the per-model setting.
 	lmForBackend, _ := s.manager.Get(modelID)
-	effectiveBackend := inference.EffectiveBackend(modelDir, lmForBackend, loadBackend, normalizedDType)
+	effectiveBackend := inference.EffectiveBackend(modelDir, lmForBackend, loadBackend, normalizedDType, s.storageRoot)
+	if effectiveBackend == inference.MayaBackend {
+		if optionErr := inference.ValidateMayaOptions(effectiveNumCtx, effectiveNumParallel, normalizedNGPULayers, normalizedCacheTypeK, normalizedCacheTypeV, speculative); optionErr != nil {
+			if requestedBackend == inference.MayaBackend {
+				return nil, optionErr
+			}
+			effectiveBackend = inference.LlamaBackend
+			log.Printf("MODEL %s: using llama.cpp: %v", modelID, optionErr)
+		}
+	}
 	if mode == engineModeChat && effectiveBackend == inference.SGLangBackend {
 		// Request context wins over the persisted per-model setting. Only a
 		// request that names no context (below the minimum) falls back to the
@@ -1284,8 +1296,8 @@ func (s *Server) getOrLoadEngineFullMode(modelID string, progress inference.Conv
 			// ensures no conversion runs when SGLang is the chosen runtime.
 			if mode == engineModeEmbed {
 				state.engine, err = loadEmbeddingEngineWithProgress(modelDir, lm, progress, false, effectiveNumCtx, effectiveNumParallel, effectiveNGPULayers, normalizedCacheTypeK, normalizedCacheTypeV, normalizedDType)
-			} else if effectiveBackend == inference.SGLangBackend {
-				state.engine, err = loadEngineWithBackendSpeculativeProgress(modelDir, lm, progress, false, effectiveNumCtx, effectiveNumParallel, effectiveNGPULayers, normalizedCacheTypeK, normalizedCacheTypeV, normalizedDType, inference.EngineBackendOptions{Backend: loadBackend, StorageRoot: s.storageRoot, Context: loadCtx, ModelIdentity: s.modelIdentityForLoad(modelID)}, speculative)
+			} else if effectiveBackend == inference.SGLangBackend || effectiveBackend == inference.MayaBackend {
+				state.engine, err = loadEngineWithBackendSpeculativeProgress(modelDir, lm, progress, false, effectiveNumCtx, effectiveNumParallel, effectiveNGPULayers, normalizedCacheTypeK, normalizedCacheTypeV, normalizedDType, inference.EngineBackendOptions{Backend: effectiveBackend, StorageRoot: s.storageRoot, Context: loadCtx, ModelIdentity: s.modelIdentityForLoad(modelID)}, speculative)
 			} else {
 				state.engine, err = loadEngineWithSpeculativeProgress(modelDir, lm, progress, false, effectiveNumCtx, effectiveNumParallel, effectiveNGPULayers, normalizedCacheTypeK, normalizedCacheTypeV, normalizedDType, speculative)
 			}

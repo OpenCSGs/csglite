@@ -55,6 +55,6 @@ func newModelConfigCmd() *cobra.Command {
 	cmd.Flags().IntVar(&parallel, "num-parallel", 0, "parallel slots (0 clears)")
 	cmd.Flags().StringVar(&keepAlive, "keep-alive", "", "idle duration (empty clears)")
 	cmd.Flags().StringVar(&dtype, "dtype", "", "GGUF conversion dtype (empty clears)")
-	cmd.Flags().StringVar(&backend, "backend", "", "inference backend, llama or sglang (empty clears)")
+	cmd.Flags().StringVar(&backend, "backend", "", "inference backend, llama, maya or sglang (empty clears)")
 	return cmd
 }

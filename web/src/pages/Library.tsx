@@ -797,7 +797,7 @@ export function Library() {
       return;
     }
     saveRunParams(runParams.value);
-    const savedBackend = runParams.value.backend as "" | "llama" | "sglang";
+    const savedBackend = runParams.value.backend as "" | "llama" | "sglang" | "maya";
     const effectiveBackendForSave = savedBackend || runDialogModelConfig.value?.effective_backend || "";
     const effectiveOptions = sanitizeLoadOptionsForBackend(options, effectiveBackendForSave);
     // Only write back settings the dialog actually showed. Its fields start
@@ -825,7 +825,7 @@ export function Library() {
                 dtype: persistedDTypeForBackend(effectiveOptions.dtype, effectiveBackendForSave),
                 // Embedding models never use SGLang, so their saved backend is
                 // left untouched.
-                ...(isEmbeddingModel(model) ? {} : { backend: runParams.value.backend as "" | "auto" | "llama" | "sglang" }),
+                ...(isEmbeddingModel(model) ? {} : { backend: savedBackend }),
               }
             : {}),
           keep_alive: options.keep_alive ?? "",
@@ -1365,12 +1365,13 @@ function RunParamsDialog({
   const modelMaxNumCtx = modelConfig?.model_max_num_ctx ?? 0;
   const typedNumCtx = Number(params.numCtx.trim());
   const numCtxAboveModelMax = modelMaxNumCtx > 0 && Number.isInteger(typedNumCtx) && typedNumCtx > modelMaxNumCtx;
-  const backendLabel = (value?: string) => value === "sglang" ? t("lib.runBackendSGLang") : t("lib.runBackendLlama");
+  const backendLabel = (value?: string) => value === "maya" ? t("lib.runBackendMaya") : value === "sglang" ? t("lib.runBackendSGLang") : t("lib.runBackendLlama");
   const sglangCapability = modelConfig?.backends?.find((item) => item.backend === "sglang");
   const llamaCapability = modelConfig?.backends?.find((item) => item.backend === "llama");
   const sglangAvailable = Boolean(sglangCapability?.known && sglangCapability?.available);
   const sglangEffective = !embeddingModel && (params.backend === "sglang"
     || (!params.backend && modelConfig?.effective_backend === "sglang"));
+  const mayaEffective = !embeddingModel && (params.backend || modelConfig?.effective_backend) === "maya";
   const savedBackend = modelConfig?.backend || "";
   const draftMatchesSaved = params.backend === savedBackend;
   const sglangPlan = sglangEffective && draftMatchesSaved ? modelConfig?.sglang : undefined;
@@ -1431,6 +1432,7 @@ function RunParamsDialog({
                   >
                     <option value="">{t("lib.runBackendAuto", backendLabel(modelConfig.effective_backend))}</option>
                     <option value="llama" disabled={Boolean(llamaCapability?.known && !llamaCapability.available)}>{t("lib.runBackendLlama")}</option>
+                    {(modelConfig.effective_backend === "maya" || modelConfig.backend === "maya") && <option value="maya">{t("lib.runBackendMaya")}</option>}
                     <option value="sglang" disabled={!sglangAvailable || ggufModel}>{t("lib.runBackendSGLang")}</option>
                   </select>
                   <p class="text-xs text-gray-400 mt-1">{draftMatchesSaved
@@ -1502,7 +1504,7 @@ function RunParamsDialog({
                   </p>
                 )}
               </div>
-              {!sglangEffective && (
+              {!sglangEffective && !mayaEffective && (
                 <RunNumberField
                   label={t("lib.runParamNGPULayers")}
                   value={params.nGpuLayers}
@@ -1533,7 +1535,7 @@ function RunParamsDialog({
                   onInput={(value) => onChange("dtype", value)}
                 />
               )}
-              {!embeddingModel && !sglangEffective && (
+              {!embeddingModel && !sglangEffective && !mayaEffective && (
                 <>
                   <RunSelectField
                     label={t("lib.runParamCacheTypeK")}
@@ -1553,7 +1555,7 @@ function RunParamsDialog({
               )}
             </>
           )}
-          {!runtimeManagedModel && !embeddingModel && !sglangEffective && (
+          {!runtimeManagedModel && !embeddingModel && !sglangEffective && !mayaEffective && (
             <details
               class="group md:col-span-2 border-t border-gray-100 pt-4"
               open={params.specType !== ""}

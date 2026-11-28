@@ -234,7 +234,7 @@ type ModelConfigResponse struct {
 	// EffectiveKeepAlive is what a load without a request-level keep-alive
 	// would use right now.
 	EffectiveKeepAlive string `json:"effective_keep_alive"`
-	// Runtime names the runtime that serves this model: "llama", "sglang",
+	// Runtime names the runtime that serves this model: "llama", "maya", "sglang",
 	// "python-asr", "python-tts" or "diffusers". Clients
 	// use it to decide which load options mean anything -- the llama.cpp
 	// options do not reach a model served by a Python runtime.
@@ -245,6 +245,7 @@ type ModelConfigResponse struct {
 	// EffectiveBackend is the backend a load would use right now. It can differ
 	// from Backend when the setting is automatic.
 	EffectiveBackend string `json:"effective_backend"`
+	BackendReason    string `json:"backend_reason,omitempty"`
 	// Backends reports which inference runtimes this machine can use, so a
 	// client never offers a backend that cannot start. It is additive: older
 	// clients ignore it.
@@ -330,6 +331,7 @@ type InferenceRuntimesResponse struct {
 // Runtimes a local model can be served by, as reported in
 // ModelConfigResponse.Runtime.
 const (
+	ModelRuntimeMaya      = "maya"
 	ModelRuntimeLlama     = "llama"
 	ModelRuntimeSGLang    = "sglang"
 	ModelRuntimePythonASR = "python-asr"
@@ -341,6 +343,7 @@ const (
 // cluster deployment's Backend field. "" is automatic.
 const (
 	InferenceBackendAuto   = ""
+	InferenceBackendMaya   = "maya"
 	InferenceBackendLlama  = "llama"
 	InferenceBackendSGLang = "sglang"
 )
