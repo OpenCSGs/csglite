@@ -64,12 +64,17 @@ func Install(ctx context.Context, storage string) error {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		return fmt.Errorf("Maya requires Linux x86_64")
 	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	defer cancel()
 	base := strings.TrimRight(os.Getenv("CSGHUB_LITE_MAYA_MIRROR"), "/")
 	if base == "" {
 		base = mirror
+		// G4 uses its own native CUDA binary. Respect CUDA_VISIBLE_DEVICES
+		// when selecting the package on machines with different GPU types.
+		if _, probeErr := Devices(ctx, Manifest{OS: "linux", Arch: "amd64", SM: []string{"12.0"}}); probeErr == nil {
+			base += "/sm120"
+		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
-	defer cancel()
 	pointer, err := fetch(ctx, base+"/latest")
 	if err != nil {
 		return err

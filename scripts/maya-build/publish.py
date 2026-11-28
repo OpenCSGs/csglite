@@ -35,13 +35,17 @@ def ensure_object(bucket, file, key, digest, mime):
         raise ValueError(f"immutable object checksum mismatch: {key}")
 
 
-def publish(directory, version):
+def publish(directory, version, target):
     manifest = directory / "manifest.json"
     data = json.loads(manifest.read_text())
     if data["tag"] != version:
         raise ValueError("release tag mismatch")
+    expected_sm = {"ampere": ["8.0", "8.6"], "sm120": ["12.0"]}[target]
+    if data["sm"] != expected_sm:
+        raise ValueError("release GPU target mismatch")
+    prefix = "maya-releases/sm120" if target == "sm120" else "maya-releases"
     bucket = release_bucket()
-    base = f"maya-releases/{version}"
+    base = f"{prefix}/{version}"
     archive = directory / data["file"]
     with archive.open("rb") as source:
         actual = hashlib.sha256()
@@ -56,7 +60,7 @@ def publish(directory, version):
     # their pointer updates, including retries from --publish-only.
     with (directory.parent.parent / ".maya-publish.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        latest = "maya-releases/latest"
+        latest = f"{prefix}/latest"
         try:
             old = bucket.get_object(latest).read().decode().strip()
         except oss2.exceptions.NoSuchKey:
@@ -70,6 +74,6 @@ def publish(directory, version):
 
 if __name__ == "__main__":
     try:
-        publish(Path(sys.argv[1]), sys.argv[2])
+        publish(Path(sys.argv[1]), sys.argv[2], sys.argv[3])
     except oss2.exceptions.OssError as exc:
         sys.exit(f"OSS publish failed: HTTP {exc.status} {exc.code}")

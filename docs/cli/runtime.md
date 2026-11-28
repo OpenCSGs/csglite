@@ -43,11 +43,17 @@ csghub-lite runtime upgrade asr
 
 ## Linux NVIDIA 上的 Maya
 
-标准安装脚本在有 NVIDIA GPU 的 Linux x86_64 上同时安装 llama.cpp 和 Maya。Maya 的首个包使用 CUDA 12.9，要求 AVX2、NVIDIA 575 系列或更高驱动，以及 compute capability 8.0 或 8.6。安装时从公开 OSS 下载运行包，校验 SHA256 并检查动态库，成功后才切换当前版本。跳过 Maya 可设置 `CSGHUB_LITE_INSTALL_MAYA=0`。
+标准安装脚本在有 NVIDIA GPU 的 Linux x86_64 上同时安装 llama.cpp 和 Maya。Maya 的首个包使用 CUDA 12.9，要求 AVX2、NVIDIA 575 系列或更高驱动，以及 compute capability 8.0、8.6 或 12.0。Colab G4 的 RTX PRO 6000 Blackwell 使用独立的 sm120 原生包。安装时从公开 OSS 下载与可见 GPU 匹配的运行包，校验 SHA256 并检查动态库，成功后才切换当前版本。跳过 Maya 可设置 `CSGHUB_LITE_INSTALL_MAYA=0`。
 
 ```bash
 csghub-lite runtime install-maya
 csghub-lite runtime status maya
+```
+
+在已发布的 Lite v1.0.7 上使用 Colab G4 时，可在运行标准安装脚本或 `runtime install-maya` 之前指定 G4 镜像目录：
+
+```bash
+export CSGHUB_LITE_MAYA_MIRROR=https://opencsg-public-resource.oss-cn-beijing.aliyuncs.com/maya-releases/sm120
 ```
 
 下载首个支持的模型时可以限定仓库版本和量化：
@@ -55,9 +61,16 @@ csghub-lite runtime status maya
 ```bash
 csghub-lite download start peasantsmith/GLM-5.3-Flash-Maya-GGUF \
   --source huggingface --revision 6f6c6a8394c32f556c09bea0a06dce0b76a3dc37 --quant IQ2_XXS
+# 下载完成后，使用带仓库来源的本地 ID 查看实际后端
+csghub-lite model-config huggingface/peasantsmith/GLM-5.3-Flash-Maya-GGUF
 ```
 
-v1.1.84 的 Linux amd64 运行包下载大小为 151.07 MiB，解压后的普通文件合计 390.15 MiB。
+v1.1.84 的 Linux amd64 运行包大小如下。解压大小按普通文件合计，模型权重另计。
+
+| GPU | 下载 | 解压 |
+| --- | ---: | ---: |
+| Ampere（sm80/sm86） | 151.07 MiB | 390.15 MiB |
+| Colab G4 / Blackwell（sm120） | 108.06 MiB | 298.59 MiB |
 
 支持的权重为 GLM-5.3-Flash 的 Maya-S v2 IQ2_XXS 三片 GGUF，合计约 96.47 GB。先下载或导入完整分片。若同一个模型目录含有多种量化，可用 `model-config MODEL --dtype IQ2_XXS` 选择。首次加载时 Lite 校验各分片并在存储根目录的 `cache/maya` 生成 pack 和 tokenizer，同一版本和同一组权重可复用。日常运行沿用 `csghub-lite run MODEL`。
 
