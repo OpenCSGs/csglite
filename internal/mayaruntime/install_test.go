@@ -35,6 +35,20 @@ func TestSelectDevices(t *testing.T) {
 	}
 }
 
+func TestBlackwellPackageRespectsVisibility(t *testing.T) {
+	output := "0, GPU-ampere, 8.0, 580.1\n1, GPU-g4, 12.0, 580.1\n"
+	m := Manifest{SM: []string{"12.0"}, MinDriver: 575}
+	for _, tc := range []struct {
+		mask string
+		ok   bool
+	}{{"0", false}, {"1", true}, {"GPU-g4", true}, {"0,1", true}, {"", false}} {
+		devices, err := selectDevices(output, tc.mask, true, m)
+		if (err == nil) != tc.ok || (tc.ok && !reflect.DeepEqual(devices, []string{"GPU-g4"})) {
+			t.Errorf("mask %q: %v, %v", tc.mask, devices, err)
+		}
+	}
+}
+
 func TestInstallActivationAndBadUpgrade(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Linux package uses tar and POSIX executable modes")

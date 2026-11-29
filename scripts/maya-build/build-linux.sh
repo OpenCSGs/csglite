@@ -8,7 +8,10 @@ ln -sf /usr/local/cuda/lib64/stubs/libcuda.so /work/stubs/libcuda.so.1
 export LD_LIBRARY_PATH="/work/stubs:/usr/local/cuda/lib64:${LD_LIBRARY_PATH:-}"
 export LDFLAGS="-Wl,-rpath-link,/work/stubs"
 export PYTHONDONTWRITEBYTECODE=1
-dpkg-deb --extract git_2.34.1-1ubuntu1.18_amd64.deb /work/build-git
+mkdir -p /work/build-git/usr/bin
+dpkg-deb --fsys-tarfile git_2.34.1-1ubuntu1.18_amd64.deb | tar -xO ./usr/bin/git > /work/build-git/usr/bin/git.tmp
+chmod 755 /work/build-git/usr/bin/git.tmp
+mv /work/build-git/usr/bin/git.tmp /work/build-git/usr/bin/git
 export PATH="/work/build-git/usr/bin:$PATH"
 tar xzf python.tgz -C stage
 python=/work/stage/python/bin/python3
@@ -16,9 +19,14 @@ python=/work/stage/python/bin/python3
 export PATH="/work/stage/python/bin:/work/build-tools/bin:$PATH" PYTHONPATH=/work/build-tools
 # Wheels install a small Python entrypoint; use the real executables.
 export PATH="/work/build-tools/cmake/data/bin:/work/build-tools/ninja/data/bin:$PATH"
+case "${MAYA_TARGET:-ampere}" in
+    ampere) architectures='80;86'; expected_sm='80 86' ;;
+    sm120) architectures='120'; expected_sm='120' ;;
+    *) echo "Unknown Maya target" >&2; exit 2 ;;
+esac
 cmake -S maya -B build -G Ninja -DCMAKE_MAKE_PROGRAM=/work/build-tools/bin/ninja \
     -DCMAKE_BUILD_TYPE=Release -DMAYA_ENABLE_CUDA=ON -DMAYA_NATIVE_EXPERTS=ON \
-    -DMAYA_BUILD_TESTS=OFF -DMAYA_PORTABLE=ON '-DCMAKE_CUDA_ARCHITECTURES=80;86' \
+    -DMAYA_BUILD_TESTS=OFF -DMAYA_PORTABLE=ON "-DCMAKE_CUDA_ARCHITECTURES=$architectures" \
     -DMAYA_GGML_DIR=/work/llama
 cmake --build build --target maya --parallel "${MAYA_BUILD_JOBS:-2}"
 mkdir -p stage/{bin,data,third_party/llama.cpp,licenses}
@@ -44,7 +52,7 @@ if grep -q 'not found' /work/dependencies.txt; then
 fi
 stage/bin/maya --help > /work/native-help.txt 2>&1
 cuobjdump --list-elf stage/bin/maya > /work/cuda-targets.txt
-for sm in 80 86; do grep -q "sm_$sm" /work/cuda-targets.txt; done
+for sm in $expected_sm; do grep -q "sm_$sm" /work/cuda-targets.txt; done
 "$python" /recipe/smoke.py /work/stage maya/data/glm5-synth.gguf
 (cd stage && "$python" -m unittest serve.test_responses_tools \
     serve.test_stop.ServerStops.test_parent_pipe_closed serve.test_stop.ServerStops.test_sigterm)

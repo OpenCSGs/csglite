@@ -40,24 +40,34 @@ class PublishTest(unittest.TestCase):
             directory.mkdir(parents=True)
             archive = directory / "maya.tar.gz"
             archive.write_bytes(b"tested release")
-            manifest = {"tag": "v1.0.1", "file": archive.name, "size": archive.stat().st_size,
+            manifest = {"tag": "v1.0.1", "sm": ["8.0", "8.6"], "file": archive.name, "size": archive.stat().st_size,
                         "sha256": hashlib.sha256(archive.read_bytes()).hexdigest()}
             (directory / "manifest.json").write_text(json.dumps(manifest))
             prefix = "maya-releases/v1.0.1/"
             latest = "maya-releases/latest"
+            with self.assertRaisesRegex(ValueError, "GPU target mismatch"):
+                publish.publish(directory, manifest["tag"], "sm120")
             # A previous upload was interrupted after writing the archive.
             bucket.objects[prefix + archive.name] = archive.read_bytes()
-            publish.publish(directory, manifest["tag"])
+            publish.publish(directory, manifest["tag"], "ampere")
             self.assertEqual(bucket.writes, [prefix + "manifest.json", latest])
-            publish.publish(directory, manifest["tag"])
+            publish.publish(directory, manifest["tag"], "ampere")
             self.assertEqual(len(bucket.writes), 2)
             bucket.objects[latest] = b"v1.0.2\n"
-            publish.publish(directory, manifest["tag"])
+            publish.publish(directory, manifest["tag"], "ampere")
             self.assertEqual(bucket.objects[latest], b"v1.0.2\n")
             bucket.objects[prefix + archive.name] = b"different release"
             with self.assertRaisesRegex(ValueError, "immutable object"):
-                publish.publish(directory, manifest["tag"])
+                publish.publish(directory, manifest["tag"], "ampere")
             self.assertEqual(len(bucket.writes), 2)
+
+            # Both GPU packages can be published under the same upstream tag.
+            manifest["sm"] = ["12.0"]
+            (directory / "manifest.json").write_text(json.dumps(manifest))
+            publish.publish(directory, manifest["tag"], "sm120")
+            self.assertEqual(bucket.objects["maya-releases/sm120/latest"], b"v1.0.1\n")
+            self.assertEqual(bucket.objects[latest], b"v1.0.2\n")
+            self.assertEqual(bucket.objects["maya-releases/sm120/v1.0.1/" + archive.name], archive.read_bytes())
 
 
 if __name__ == "__main__":

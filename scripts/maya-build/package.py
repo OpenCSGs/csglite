@@ -7,7 +7,8 @@ from pathlib import Path
 import sys
 import tarfile
 
-work, tag, commit, llama = sys.argv[1:]
+work, tag, commit, llama, target = sys.argv[1:]
+architectures = {"ampere": ["8.0", "8.6"], "sm120": ["12.0"]}[target]
 work = Path(work)
 stage = work / "stage"
 out = work / "out"
@@ -23,10 +24,11 @@ for i, size in enumerate(sizes, 1):
     hashes = glm["sha256"][name]
     shards.append(dict(name=name, size=size, digests=hashes if isinstance(hashes, list) else [hashes]))
 artifact = dict(schema_version=1, tag=tag, commit=commit, llama_commit=llama, os="linux", arch="amd64", cuda="12.9",
-                sm=["8.0", "8.6"], min_driver_major=575, cpu="avx2", cpu_features=["avx2", "bmi2", "f16c", "fma"], python="3.11.18", cuda_image="nvidia/cuda:12.9.1-devel-ubuntu22.04", tasks=["text-generation"],
+                sm=architectures, min_driver_major=575, cpu="avx2", cpu_features=["avx2", "bmi2", "f16c", "fma"], python="3.11.18", cuda_image="nvidia/cuda:12.9.1-devel-ubuntu22.04", tasks=["text-generation"],
                 model="GLM-5.3-Flash", quant="IQ2_XXS", shards=shards)
 (stage / "runtime.json").write_text(json.dumps(artifact, indent=2) + "\n")
-archive = out / f"maya-{tag}-linux-amd64-cu129.tar.gz"
+suffix = "-sm120" if target == "sm120" else ""
+archive = out / f"maya-{tag}-linux-amd64-cu129{suffix}.tar.gz"
 
 
 def normalize(entry):

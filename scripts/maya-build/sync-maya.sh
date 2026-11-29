@@ -5,14 +5,16 @@ export PYTHONDONTWRITEBYTECODE=1
 recipe=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$recipe/../.." && pwd)
 tag=latest
+target=all
 publish=1
 publish_only=0
 while (($#)); do
     case "$1" in
         --tag) tag=${2:?missing tag}; shift 2 ;;
+        --target) target=${2:?missing target}; shift 2 ;;
         --build-only) publish=0; shift ;;
         --publish-only) publish_only=1; shift ;;
-        *) echo "Usage: $0 [--tag vX.Y.Z|latest] [--build-only|--publish-only]" >&2; exit 2 ;;
+        *) echo "Usage: $0 [--tag vX.Y.Z|latest] [--target ampere|sm120|all] [--build-only|--publish-only]" >&2; exit 2 ;;
     esac
 done
 if [[ -f ~/.myshrc ]]; then source ~/.myshrc >/dev/null; fi
@@ -20,7 +22,20 @@ if [[ $tag == latest ]]; then
     tag=$(curl -fsSL --retry 3 https://api.github.com/repos/mw00/project-maya/releases/latest | python3 -c 'import json,sys;print(json.load(sys.stdin)["tag_name"])')
 fi
 [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid Maya release tag" >&2; exit 2; }
-work=${MAYA_BUILD_DIR:-$HOME/.csghub-lite/maya-build}/$tag
+base=${MAYA_BUILD_DIR:-$HOME/.csghub-lite/maya-build}
+case "$target" in
+    all)
+        set -- --tag "$tag"
+        if ((!publish)); then set -- "$@" --build-only; fi
+        if ((publish_only)); then set -- "$@" --publish-only; fi
+        for variant in ampere sm120; do
+            "$recipe/sync-maya.sh" "$@" --target "$variant"
+        done
+        exit ;;
+    ampere) work=$base/$tag ;;
+    sm120) work=$base/sm120/$tag ;;
+    *) echo "Unknown Maya target: $target" >&2; exit 2 ;;
+esac
 mkdir -p "$work"/{wheels,tmp}
 cd "$work"
 export TMPDIR="$work/tmp" TMP="$work/tmp" TEMP="$work/tmp" PIP_CACHE_DIR="$work/pip-cache"
@@ -28,7 +43,7 @@ publish_release() {
     secrets="$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)/../local/secrets.env"
     if [[ -f $secrets ]]; then set -a; source "$secrets"; set +a; fi
     unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy
-    "${PYTHON_BIN:-python3}" "$recipe/publish.py" "$work/out" "$tag"
+    "${PYTHON_BIN:-python3}" "$recipe/publish.py" "$work/out" "$tag" "$target"
 }
 if ((publish_only)); then
     ((publish)) || { echo "Choose only one publish mode" >&2; exit 2; }
@@ -48,10 +63,11 @@ fi
 [[ $(git -C llama rev-parse HEAD) == "$pin" ]]
 # Reuse the verified release bytes on this publisher, including after an
 # interrupted upload. Build-only intentionally rebuilds from the pinned trees.
-if ((publish)) && [[ -f out/manifest.json ]] && python3 - "$tag" "$commit" "$pin" <<'PYMETA'
+if ((publish)) && [[ -f out/manifest.json ]] && python3 - "$tag" "$commit" "$pin" "$target" <<'PYMETA'
 import json, pathlib, sys
 manifest = json.loads(pathlib.Path("out/manifest.json").read_text())
-sys.exit((manifest["tag"], manifest["commit"], manifest["llama_commit"]) != tuple(sys.argv[1:]))
+expected_sm = {"ampere": ["8.0", "8.6"], "sm120": ["12.0"]}[sys.argv[4]]
+sys.exit((manifest["tag"], manifest["commit"], manifest["llama_commit"]) != tuple(sys.argv[1:4]) or manifest["sm"] != expected_sm)
 PYMETA
 then
     publish_release
@@ -84,6 +100,6 @@ if ! python3 -m pip download "${wheel_args[@]}" --no-index --find-links=wheels >
 fi
 image=${MAYA_CUDA_IMAGE:-nvidia/cuda:12.9.1-devel-ubuntu22.04}
 docker run --rm --platform linux/amd64 -v "$work:/work" -v "$recipe:/recipe:ro" \
-    -e MAYA_BUILD_JOBS="${MAYA_BUILD_JOBS:-2}" "$image" bash /recipe/build-linux.sh
-python3 "$recipe/package.py" "$work" "$tag" "$commit" "$pin"
+    -e MAYA_TARGET="$target" -e MAYA_BUILD_JOBS="${MAYA_BUILD_JOBS:-2}" "$image" bash /recipe/build-linux.sh
+python3 "$recipe/package.py" "$work" "$tag" "$commit" "$pin" "$target"
 if ((publish)); then publish_release; fi
