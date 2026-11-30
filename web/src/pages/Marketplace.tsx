@@ -513,21 +513,17 @@ export function Marketplace() {
                   )}
                 </div>
                 <div class="space-y-5">
-                  <label
-                    class={`flex items-center gap-2 text-xs font-medium select-none ${
-                      localInferenceSupported ? "text-gray-600 cursor-pointer" : "text-gray-400 cursor-not-allowed"
-                    }`}
-                    title={localInferenceSupported ? undefined : t("mp.localInferenceOnlyOpenCSG")}
-                  >
-                    <input
-                      type="checkbox"
-                      class="h-3.5 w-3.5 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 disabled:cursor-not-allowed"
-                      checked={localInferenceOnly.value}
-                      disabled={!localInferenceSupported}
-                      onChange={(e) => (localInferenceOnly.value = (e.target as HTMLInputElement).checked)}
-                    />
-                    {t("mp.localInferenceOnly")}
-                  </label>
+                  {localInferenceSupported && (
+                    <label class="flex items-center gap-2 text-xs font-medium select-none text-gray-600 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        class="h-3.5 w-3.5 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+                        checked={localInferenceOnly.value}
+                        onChange={(e) => (localInferenceOnly.value = (e.target as HTMLInputElement).checked)}
+                      />
+                      {t("mp.localInferenceOnly")}
+                    </label>
+                  )}
                   <FilterPillGroup
                     label={t("mp.modelType")}
                     value={frameworkFilter.value}
