@@ -226,3 +226,14 @@ func TestResponsesOutputFromOpenAIChatResponseIncludesReasoningItem(t *testing.T
 		t.Fatalf("summary = %#v, want hidden reasoning summary", reasoning["summary"])
 	}
 }
+
+func TestResponsesUsageFromOpenAIDerivesOutputTokens(t *testing.T) {
+	resp := api.OpenAIChatResponse{
+		Usage: api.OpenAIUsage{PromptTokens: 20, TotalTokens: 120},
+	}
+
+	usage := responsesUsageFromOpenAI(resp, 10, "short reply")
+	if usage["input_tokens"] != 20 || usage["output_tokens"] != 100 || usage["total_tokens"] != 120 {
+		t.Fatalf("usage = %v, want input_tokens=20, output_tokens=100, total_tokens=120", usage)
+	}
+}
