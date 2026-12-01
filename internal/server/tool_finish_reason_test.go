@@ -22,6 +22,8 @@ func TestToolResponseKeepsTruncationFinishReason(t *testing.T) {
 		{"openai content filter", "/v1/chat/completions", "content_filter", false, `"finish_reason":"content_filter"`},
 		{"openai stop with tool calls", "/v1/chat/completions", "stop", false, `"finish_reason":"tool_calls"`},
 		{"anthropic length", "/v1/messages", "length", false, `"stop_reason":"max_tokens"`},
+		{"anthropic stream content filter", "/v1/messages", "content_filter", true, `"stop_reason":"end_turn"`},
+		{"anthropic stream stop with tool calls", "/v1/messages", "stop", true, `"stop_reason":"tool_use"`},
 	}
 
 	for _, tt := range tests {

@@ -589,7 +589,11 @@ func streamOpenAIChatAsAnthropic(w http.ResponseWriter, body io.Reader) (promptT
 	case "tool_calls":
 		stopReason = "tool_use"
 	default:
-		if len(toolOrder) > 0 {
+		// content_filter can carry a partial tool call. Do not report tool_use:
+		// clients would execute the truncated arguments. Match non-streaming
+		// anthropicStopReason and the OpenAI cutoff handling in #354.
+		reason := finishReason
+		if len(toolOrder) > 0 && !isCutOffFinishReason(&reason) {
 			stopReason = "tool_use"
 		}
 	}
