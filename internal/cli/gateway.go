@@ -16,7 +16,7 @@ const servicesPath = "/api/provider-pools"
 func newGatewayCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "gateway", Short: "Publish model services and query API usage"}
 	cmd.AddCommand(localAction("services", "List model services and their management IDs", http.MethodGet, servicesPath, nil),
-		newPublishServiceCmd(), newServiceSwitchCmd("enable", true), newServiceSwitchCmd("unpublish", false), newGatewayUsageCmd())
+		newGatewayEndpointCmd(), newGatewayShareCmd(), newPublishServiceCmd(), newServiceSwitchCmd("enable", true), newServiceSwitchCmd("unpublish", false), newGatewayUsageCmd())
 	return cmd
 }
 

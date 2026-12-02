@@ -52,7 +52,7 @@ CSGLite 提供以下命令：
 | [`config`](config.md) | 查看或修改配置 |
 | [`license`](license.md) | 查看、校验、安装或删除企业版 License |
 | [`cluster`](cluster.md) | LAN 和公网集群的成员、模型分布及部署管理 |
-| [`gateway`](gateway.md) | 发布或停用模型服务，查询 API 用量 |
+| [`gateway`](gateway.md) | 接入局域网 endpoint，发布模型服务、共享到 CSGHub 并查询 API 用量 |
 | [`edge`](edge.md) | 向 CSGHub 贡献算力、管理申请、查询收益 |
 
 ## 其他

@@ -49,6 +49,7 @@ func newEdgeApplicationsCmd() *cobra.Command {
 var edgePublicName = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 func newEdgeApplyCmd() *cobra.Command {
+	var account edgeAccountOptions
 	var req edge.SubmitRequest
 	cmd := &cobra.Command{
 		Use:     "apply MODEL",
@@ -56,25 +57,41 @@ func newEdgeApplyCmd() *cobra.Command {
 		Short:   "Apply to serve a model ID from 'edge status'",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !edgePublicName.MatchString(req.ModelName) {
-				return fmt.Errorf("invalid public model name %q", req.ModelName)
+			if err := validateEdgeApplication(req); err != nil {
+				return err
 			}
-			if req.PromptPrice < 0 || req.CompletionPrice < 0 || req.MaxConcurrency < 1 {
-				return fmt.Errorf("prices must be non-negative and concurrency must be positive")
+			if err := account.configure(cmd); err != nil {
+				return err
 			}
 			req.LocalModelID = args[0]
 			return printLocalResponse(cmd, http.MethodPost, "/api/edge/applications", req)
 		},
 	}
+	account.flags(cmd)
+	addEdgeApplicationFlags(cmd, &req)
+	_ = cmd.MarkFlagRequired("name")
+	return cmd
+}
+
+func validateEdgeApplication(req edge.SubmitRequest) error {
+	if !edgePublicName.MatchString(req.ModelName) {
+		return fmt.Errorf("invalid public model name %q", req.ModelName)
+	}
+	if req.PromptPrice < 0 || req.CompletionPrice < 0 || req.MaxConcurrency < 1 {
+		return fmt.Errorf("prices must be non-negative and concurrency must be positive")
+	}
+	return nil
+}
+
+func addEdgeApplicationFlags(cmd *cobra.Command, req *edge.SubmitRequest) {
 	cmd.Flags().StringVar(&req.ModelName, "name", "", "public model name")
 	cmd.Flags().StringVar(&req.Description, "description", "", "description for reviewers")
 	cmd.Flags().Int64Var(&req.PromptPrice, "prompt-price", 0, "input price in fen per million tokens (100 fen = 1 yuan)")
 	cmd.Flags().Int64Var(&req.CompletionPrice, "completion-price", 0, "output price in fen per million tokens")
 	cmd.Flags().IntVar(&req.MaxConcurrency, "max-concurrency", 4, "maximum concurrent requests")
-	for _, flag := range []string{"name", "prompt-price", "completion-price"} {
+	for _, flag := range []string{"prompt-price", "completion-price"} {
 		_ = cmd.MarkFlagRequired(flag)
 	}
-	return cmd
 }
 
 func newEdgeWithdrawCmd() *cobra.Command {
