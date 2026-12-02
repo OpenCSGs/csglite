@@ -228,6 +228,17 @@ func TestResponsesOutputFromOpenAIChatResponseIncludesReasoningItem(t *testing.T
 	}
 }
 
+func TestResponsesUsageFromOpenAIDerivesOutputTokens(t *testing.T) {
+	resp := api.OpenAIChatResponse{
+		Usage: api.OpenAIUsage{PromptTokens: 20, TotalTokens: 120},
+	}
+
+	usage := responsesUsageFromOpenAI(resp, 10, "short reply")
+	if usage["input_tokens"] != 20 || usage["output_tokens"] != 100 || usage["total_tokens"] != 120 {
+		t.Fatalf("usage = %v, want input_tokens=20, output_tokens=100, total_tokens=120", usage)
+	}
+}
+
 func TestResponsesInputPreservesInputImageParts(t *testing.T) {
 	const dataURL = "data:image/png;base64,iVBORw0KGgo="
 	input := []interface{}{
