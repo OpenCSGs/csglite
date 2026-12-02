@@ -19706,6 +19706,18 @@
           },
           "usage": {
             "$ref": "#/components/schemas/ResponsesUsage"
+          },
+          "incomplete_details": {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "max_output_tokens",
+                  "content_filter"
+                ]
+              }
+            }
           }
         }
       },
