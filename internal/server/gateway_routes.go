@@ -128,12 +128,20 @@ func (s *Server) withGatewayProtocol(next http.HandlerFunc, allowDirect bool) ht
 		r = r.Clone(withProviderRouteSourceContext(r.Context(), source))
 		r.Body = io.NopCloser(bytes.NewReader(data))
 		r.ContentLength = int64(len(data))
-		switch protocol {
-		case "decisions", "images/generations", "images/edits", "audio/transcriptions", "audio/speech":
+		if isPoolAuxiliaryProtocol(protocol) {
 			s.servePoolProtocol(w, r, *selected, next, data)
-		default:
-			next(w, r)
+			return
 		}
+		next(w, r)
+	}
+}
+
+func isPoolAuxiliaryProtocol(protocol string) bool {
+	switch protocol {
+	case "decisions", "images/generations", "images/edits", "audio/transcriptions", "audio/speech":
+		return true
+	default:
+		return false
 	}
 }
 

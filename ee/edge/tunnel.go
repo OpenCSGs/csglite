@@ -55,7 +55,8 @@ type statusModel struct {
 	ID    string `json:"id"`
 	Ready bool   `json:"ready"`
 	// State is loaded, loading or sleeping (ready but not in memory).
-	State string `json:"state,omitempty"`
+	State              string   `json:"state,omitempty"`
+	InferenceProtocols []string `json:"inference_protocols,omitempty"`
 	// ActiveRequests counts the requests this model is serving right now.
 	ActiveRequests int `json:"active_requests,omitempty"`
 }

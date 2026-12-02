@@ -11,11 +11,24 @@ import (
 // enforces the same list; checking again here means a compromised or buggy
 // gateway still cannot reach management, apps, files or the shell.
 var servedPaths = map[string]string{
-	"/v1/chat/completions": http.MethodPost,
-	"/v1/completions":      http.MethodPost,
-	"/v1/messages":         http.MethodPost,
-	"/v1/responses":        http.MethodPost,
-	"/v1/embeddings":       http.MethodPost,
+	"/v1/chat/completions":       http.MethodPost,
+	"/v1/completions":            http.MethodPost,
+	"/v1/messages":               http.MethodPost,
+	"/v1/messages/count_tokens":  http.MethodPost,
+	"/v1/responses":              http.MethodPost,
+	"/v1/embeddings":             http.MethodPost,
+	"/v1/decisions":              http.MethodPost,
+	"/v1/images/generations":     http.MethodPost,
+	"/v1/images/edits":           http.MethodPost,
+	"/v1/audio/transcriptions":   http.MethodPost,
+	"/v1/audio/speech":           http.MethodPost,
+	"/v1/realtime":               http.MethodGet,
+	"/v1/realtime/transcription": http.MethodGet,
+}
+
+// SupportsProtocol reports which published POST protocols can cross the tunnel.
+func SupportsProtocol(protocol string) bool {
+	return protocol != "completions" && servedPaths["/v1/"+protocol] == http.MethodPost
 }
 
 // maxRequestBody bounds one remote request.

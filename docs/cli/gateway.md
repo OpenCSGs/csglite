@@ -33,7 +33,7 @@ csghub-lite gateway share lab-chat \
 - **共享参数**　`--name` 指定 SaaS 上的模型名，默认使用服务名。输入和输出价格均须填写，单位为人民币分／百万 token，免费填 `0`。`--max-concurrency` 默认为 `4`。
 - **审核与重试**　命令会开启本机端侧连接。通过 `csghub-lite edge applications` 查看审核状态，审核通过后可在线调用。申请失败时，已建立的本地 endpoint 和服务可继续使用。如果提交时连接中断，先查看申请列表，再决定是否重新提交。
 
-已有网关聊天服务可以直接共享。`lab-chat` 对应 `gateway services` 输出里的 `model` 字段。
+已有网关模型服务可以直接共享，包括图像、向量、音频和决策服务。`lab-chat` 对应 `gateway services` 输出里的 `model` 字段。
 
 ```sh
 csghub-lite gateway share lab-chat --prompt-price 0 --completion-price 0
