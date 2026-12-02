@@ -276,6 +276,12 @@ func (s *Server) getChatEngine(ctx context.Context, modelID, source string, numC
 	if err == nil {
 		return eng, nil
 	}
+	// A local image-generation model has no text runtime. Return its refusal
+	// before the cluster or cloud fallback can take over; checking only on a
+	// failed load keeps the per-request path free of pipeline-tag detection.
+	if s.modelUsesImageGenerationEngine(modelID) {
+		return nil, imageGenerationTextRuntimeError(modelID)
+	}
 	if normalizedSource == "local" {
 		return nil, err
 	}

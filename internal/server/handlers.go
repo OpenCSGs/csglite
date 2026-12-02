@@ -914,7 +914,7 @@ func (s *Server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 	}
 	eng, err := loadGenerateEngine()
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeError(w, http.StatusBadRequest, inference.HTTPErrorMessage(err))
 		return
 	}
 	defer s.touchEngine(req.Model)
