@@ -198,6 +198,16 @@ func (s *Server) modelUsesImageGenerationEngine(modelID string) bool {
 	return isImageGenerationPipelineTag(pipelineTag)
 }
 
+// imageGenerationTextRuntimeError refuses a local image-generation model on the
+// chat and text-generation paths. A Diffusers checkpoint has no root
+// config.json, so the llama.cpp SafeTensors converter would fail with a
+// FileNotFoundError instead of an error the caller can act on.
+func imageGenerationTextRuntimeError(modelID string) error {
+	return inference.NewHTTPStatusError(http.StatusBadRequest, fmt.Sprintf(
+		"model %q is an image generation model; use POST /v1/images/generations or POST /v1/images/edits, or 'csghub-lite image %s'",
+		modelID, modelID))
+}
+
 func (s *Server) modelUsesASREngine(modelID string) bool {
 	lm, err := s.manager.ResolveLocalModel(modelID)
 	if err != nil || lm == nil {

@@ -1140,6 +1140,12 @@ func (s *Server) getOrLoadEngineFullMode(modelID string, progress inference.Conv
 	if s.modelUsesTTSEngine(modelID) {
 		return nil, fmt.Errorf("model %q is a text-to-speech model; use POST /v1/audio/speech, which serves it through the Python text-to-speech runtime", modelID)
 	}
+	// Refuse image-generation models for the same reason: a Diffusers
+	// checkpoint has no root config.json, so the llama.cpp converter would
+	// fail with a FileNotFoundError instead of a usable error.
+	if s.modelUsesImageGenerationEngine(modelID) {
+		return nil, imageGenerationTextRuntimeError(modelID)
+	}
 	effectiveNumCtx := inference.ResolveNumCtxWithModelSetting(modelDir, numCtx, s.modelNumCtxSetting(modelID), s.cfg.Inference.LlamaUseModelMaxCtx)
 	if mode == engineModeEmbed {
 		// An embedding model cannot consume more than its own maximum sequence

@@ -1662,7 +1662,7 @@
           "Inference"
         ],
         "summary": "Generate text",
-        "description": "Generates text from a prompt. By default the endpoint streams tokens as Server-Sent Events unless `stream` is set to `false`.",
+        "description": "Generates text from a prompt. By default the endpoint streams tokens as Server-Sent Events unless `stream` is set to `false`. Local image-generation models are refused with 400; use `/v1/images/generations` or `/v1/images/edits`.",
         "operationId": "generateText",
         "parameters": [
           {
@@ -1723,7 +1723,7 @@
           "Inference"
         ],
         "summary": "Generate chat completions",
-        "description": "Supports local models and, when `source` is `cloud`, OpenCSG-backed chat models. Streaming responses are sent as SSE when `Accept: text/event-stream` or `X-CSGHUB-Stream: sse` is provided; otherwise streaming defaults to NDJSON.",
+        "description": "Supports local models and, when `source` is `cloud`, OpenCSG-backed chat models. Streaming responses are sent as SSE when `Accept: text/event-stream` or `X-CSGHUB-Stream: sse` is provided; otherwise streaming defaults to NDJSON. Local image-generation models are refused with 400; use `/v1/images/generations` or `/v1/images/edits`.",
         "operationId": "chatCompletions",
         "parameters": [
           {
@@ -5699,7 +5699,7 @@
           "Compatibility"
         ],
         "summary": "OpenAI-compatible chat completions",
-        "description": "Compatibility endpoint. New integrations should publish a model service and use /ai-gateway/v1. Compatibility layer for OpenAI Chat Completions. When `stream` is true the server streams SSE chunks and ends with `data: [DONE]`. If `stream` is omitted, deployments can opt into streaming by starting the server with `--openai-stream-default` or setting `CSGHUB_LITE_OPENAI_STREAM_DEFAULT=true`.",
+        "description": "Compatibility endpoint. New integrations should publish a model service and use /ai-gateway/v1. Compatibility layer for OpenAI Chat Completions. When `stream` is true the server streams SSE chunks and ends with `data: [DONE]`. If `stream` is omitted, deployments can opt into streaming by starting the server with `--openai-stream-default` or setting `CSGHUB_LITE_OPENAI_STREAM_DEFAULT=true`. Local image-generation models are refused with 400; use `/v1/images/generations` or `/v1/images/edits`.",
         "operationId": "openAIChatCompletions",
         "parameters": [
           {
