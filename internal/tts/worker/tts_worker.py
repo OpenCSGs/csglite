@@ -116,7 +116,22 @@ def _has_audio_span_tokens(model_dir):
 def _device(hardware):
     hardware = (hardware or "").lower()
     if "cuda" in hardware:
-        return "cuda"
+        try:
+            import torch
+            cuda_available = bool(torch.cuda.is_available())
+        except Exception:
+            cuda_available = False
+        if cuda_available:
+            return "cuda"
+        # Hardware detection decides which wheel to install, but an existing
+        # venv may still hold a CPU-only torch (issue #370). Trusting the flag
+        # would move models to a device that does not exist and crash the
+        # worker.
+        print(
+            "[tts] PyTorch cannot see a CUDA device; falling back to the CPU",
+            file=sys.stderr,
+            flush=True,
+        )
     if "mps" in hardware or "metal" in hardware:
         return "mps"
     return "cpu"

@@ -3,6 +3,7 @@ package imagegen
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/opencsgs/csglite/internal/config"
 	"github.com/opencsgs/csglite/internal/model"
@@ -1515,5 +1517,401 @@ func TestDiffusersHasPipelineWithRealPython(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "not a DiffusionPipeline class") {
 		t.Fatalf("plain attribute error = %v", err)
+	}
+}
+
+func TestDetectHardwareSignals(t *testing.T) {
+	noSMI := func() (string, error) { return "", exec.ErrNotFound }
+	smi := func() (string, error) { return "/usr/bin/nvidia-smi", nil }
+	existsIn := func(paths ...string) func(string) bool {
+		return func(path string) bool {
+			for _, candidate := range paths {
+				if path == candidate {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	noLookPath := func(string) (string, error) { return "", exec.ErrNotFound }
+	rocmSMI := func(name string) (string, error) {
+		if name == "rocm-smi" {
+			return "/usr/bin/rocm-smi", nil
+		}
+		return "", exec.ErrNotFound
+	}
+
+	tests := []struct {
+		name     string
+		goos     string
+		exists   func(string) bool
+		lookPath func(string) (string, error)
+		resolve  func() (string, error)
+		want     HardwareKind
+	}{
+		{"darwin", "darwin", existsIn(), noLookPath, noSMI, HardwareMPS},
+		{"nvidia-smi", "linux", existsIn(), noLookPath, smi, HardwareCUDA},
+		{"device node without nvidia-smi", "linux", existsIn("/dev/nvidia0"), noLookPath, noSMI, HardwareCUDA},
+		{"control node without nvidia-smi", "linux", existsIn("/dev/nvidiactl"), noLookPath, noSMI, HardwareCUDA},
+		{"driver proc is not proof of access", "linux", existsIn("/proc/driver/nvidia/version"), noLookPath, noSMI, HardwareCPU},
+		{"amdgpu kernel module is not rocm", "linux", existsIn("/dev/kfd", "/sys/module/amdgpu"), noLookPath, noSMI, HardwareCPU},
+		{"rocm install with device", "linux", existsIn("/dev/kfd", "/opt/rocm"), noLookPath, noSMI, HardwareROCm},
+		{"rocm userspace without device", "linux", existsIn("/opt/rocm"), noLookPath, noSMI, HardwareCPU},
+		{"rocm tool with device", "linux", existsIn("/dev/kfd"), rocmSMI, noSMI, HardwareROCm},
+		{"plain cpu", "linux", existsIn(), noLookPath, noSMI, HardwareCPU},
+		{"windows nvidia-smi", "windows", existsIn(), noLookPath, smi, HardwareCUDA},
+		{"windows device nodes do not count", "windows", existsIn("/dev/nvidia0"), noLookPath, noSMI, HardwareCPU},
+		{"windows cpu", "windows", existsIn(), noLookPath, noSMI, HardwareCPU},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := detectHardware(tt.goos, tt.exists, tt.lookPath, tt.resolve); got != tt.want {
+				t.Fatalf("detectHardware() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestHardwareOverride(t *testing.T) {
+	tests := []struct {
+		name  string
+		goos  string
+		value string
+		want  HardwareKind
+		ok    bool
+	}{
+		{"linux cpu", "linux", "cpu", HardwareCPU, true},
+		{"linux cpu uppercase", "linux", " CPU ", HardwareCPU, true},
+		{"windows cpu", "windows", "cpu", HardwareCPU, true},
+		{"linux auto", "linux", "auto", "", false},
+		{"linux cuda is not supported", "linux", "cuda", "", false},
+		{"linux empty", "linux", "", "", false},
+		{"darwin ignores override", "darwin", "cpu", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := hardwareOverride(tt.goos, tt.value)
+			if got != tt.want || ok != tt.ok {
+				t.Fatalf("hardwareOverride(%q, %q) = (%q, %v), want (%q, %v)", tt.goos, tt.value, got, ok, tt.want, tt.ok)
+			}
+		})
+	}
+}
+
+func TestTorchBuildSupportsAccelerator(t *testing.T) {
+	tests := []struct {
+		name     string
+		info     torchProbe
+		hardware HardwareKind
+		want     bool
+	}{
+		{"cuda build", torchProbe{CUDAVersion: "12.8"}, HardwareCUDA, true},
+		{"cpu build", torchProbe{Version: "2.15.0+cpu"}, HardwareCUDA, false},
+		{"rocm build", torchProbe{HIPVersion: "6.2"}, HardwareROCm, true},
+		{"cuda build on rocm host", torchProbe{CUDAVersion: "12.8"}, HardwareROCm, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := torchBuildSupportsAccelerator(tt.info, tt.hardware); got != tt.want {
+				t.Fatalf("torchBuildSupportsAccelerator() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestTorchProbeCacheUsesShortTTLForErrors(t *testing.T) {
+	invalidateTorchProbeCache()
+	t.Cleanup(invalidateTorchProbeCache)
+	const python = "/tmp/csglite-torch-probe-cache-python"
+
+	torchProbeCache.mu.Lock()
+	torchProbeCache.key = python
+	torchProbeCache.at = time.Now().Add(-time.Minute)
+	torchProbeCache.err = errors.New("probe timed out")
+	torchProbeCache.mu.Unlock()
+	if _, _, ok := cachedTorchProbe(python); ok {
+		t.Fatal("a failed probe older than the error TTL was reused")
+	}
+
+	torchProbeCache.mu.Lock()
+	torchProbeCache.err = nil
+	torchProbeCache.info = torchProbe{Version: "2.15.0+cu128", CUDAAvailable: true}
+	torchProbeCache.mu.Unlock()
+	info, err, ok := cachedTorchProbe(python)
+	if !ok || err != nil || info.Version != "2.15.0+cu128" {
+		t.Fatalf("cached successful probe was not reused: %#v, %v, %v", info, err, ok)
+	}
+}
+
+func fakePythonStdout(t *testing.T, payload string) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh fake python")
+	}
+	path := filepath.Join(t.TempDir(), "python")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nprintf '%s' '"+payload+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestProbeTorchRuntimeWithFakePython(t *testing.T) {
+	info, err := probeTorchRuntime(context.Background(), fakePythonStdout(t,
+		`{"version":"2.15.0+cu128","cuda_version":"12.8","hip_version":"","cuda_available":true,"device_count":2,"device_name":"NVIDIA GeForce RTX 4090"}`))
+	if err != nil {
+		t.Fatalf("probeTorchRuntime() error = %v", err)
+	}
+	if !info.CUDAAvailable || info.Version != "2.15.0+cu128" || info.CUDAVersion != "12.8" || info.DeviceName != "NVIDIA GeForce RTX 4090" {
+		t.Fatalf("probeTorchRuntime() = %#v", info)
+	}
+
+	info, err = probeTorchRuntime(context.Background(), fakePythonStdout(t,
+		`{"version":"2.15.0+cpu","cuda_version":"","hip_version":"","cuda_available":false,"device_count":0,"device_name":""}`))
+	if err != nil {
+		t.Fatalf("probeTorchRuntime() cpu error = %v", err)
+	}
+	if info.CUDAAvailable || info.Version != "2.15.0+cpu" {
+		t.Fatalf("probeTorchRuntime() cpu = %#v", info)
+	}
+
+	_, err = probeTorchRuntime(context.Background(), fakePythonStdout(t, `{"error":"No module named 'torch'"}`))
+	if err == nil || !strings.Contains(err.Error(), "No module named") {
+		t.Fatalf("probeTorchRuntime() import error = %v", err)
+	}
+}
+
+func TestStatusRejectsCPUOnlyTorchOnGPUHost(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh fake python")
+	}
+	manager := NewRuntimeManagerAt(t.TempDir())
+	writeFakePythonAt(t, manager.PythonPath(), `case "$*" in
+  *importlib.util*) echo '[]' ;;
+  *torch.cuda.is_available*) echo '{"version":"2.15.0+cpu","cuda_version":"","hip_version":"","cuda_available":false,"device_count":0,"device_name":""}' ;;
+esac
+exit 0
+`)
+	invalidateTorchProbeCache()
+	status := manager.statusForHardware(context.Background(), HardwareCUDA)
+	if status.Ready {
+		t.Fatal("status is ready with a CPU-only torch on a GPU host")
+	}
+	if !strings.Contains(status.Error, "without CUDA support") {
+		t.Fatalf("status error = %q, want CUDA support hint", status.Error)
+	}
+	if status.TorchVersion != "2.15.0+cpu" || status.TorchCUDA {
+		t.Fatalf("status torch probe = %#v", status)
+	}
+}
+
+func TestStatusAcceptsCUDATorchOnGPUHost(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh fake python")
+	}
+	manager := NewRuntimeManagerAt(t.TempDir())
+	writeFakePythonAt(t, manager.PythonPath(), `case "$*" in
+  *importlib.util*) echo '[]' ;;
+  *torch.cuda.is_available*) echo '{"version":"2.15.0+cu128","cuda_version":"12.8","hip_version":"","cuda_available":true,"device_count":1,"device_name":"NVIDIA GeForce RTX 4090"}' ;;
+esac
+exit 0
+`)
+	invalidateTorchProbeCache()
+	status := manager.statusForHardware(context.Background(), HardwareCUDA)
+	if !status.Ready {
+		t.Fatalf("status not ready with a CUDA torch: %#v", status)
+	}
+	if !status.TorchCUDA || status.TorchDevice != "NVIDIA GeForce RTX 4090" {
+		t.Fatalf("status torch probe = %#v", status)
+	}
+}
+
+func TestStatusReportsCUDABuildWithoutDevice(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh fake python")
+	}
+	manager := NewRuntimeManagerAt(t.TempDir())
+	writeFakePythonAt(t, manager.PythonPath(), `case "$*" in
+  *importlib.util*) echo '[]' ;;
+  *torch.cuda.is_available*) echo '{"version":"2.15.0+cu128","cuda_version":"12.8","hip_version":"","cuda_available":false,"device_count":0,"device_name":""}' ;;
+esac
+exit 0
+`)
+	invalidateTorchProbeCache()
+	status := manager.statusForHardware(context.Background(), HardwareCUDA)
+	if status.Ready {
+		t.Fatal("status is ready although a CUDA build cannot see a device")
+	}
+	if !strings.Contains(status.Error, "cannot see a device") {
+		t.Fatalf("status error = %q, want a driver hint", status.Error)
+	}
+	if strings.Contains(status.Error, "without CUDA support") {
+		t.Fatalf("status error = %q, must not claim the build lacks CUDA", status.Error)
+	}
+}
+
+func TestStatusReportsTorchProbeFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh fake python")
+	}
+	manager := NewRuntimeManagerAt(t.TempDir())
+	writeFakePythonAt(t, manager.PythonPath(), `case "$*" in
+  *importlib.util*) echo '[]' ;;
+  *torch.cuda.is_available*) echo 'probe failed' >&2; exit 1 ;;
+esac
+exit 0
+`)
+	invalidateTorchProbeCache()
+	status := manager.statusForHardware(context.Background(), HardwareCUDA)
+	if status.Ready {
+		t.Fatal("status is ready when the torch probe failed")
+	}
+	if !status.TorchProbeFailed() {
+		t.Fatalf("status did not record the torch probe failure: %#v", status)
+	}
+	if status.TorchVersion != "" {
+		t.Fatalf("status reported a torch version from a failed probe: %#v", status)
+	}
+}
+
+func TestStatusTreatsMissingTorchAsInstallable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh fake python")
+	}
+	manager := NewRuntimeManagerAt(t.TempDir())
+	writeFakePythonAt(t, manager.PythonPath(), `case "$*" in
+  *importlib.util*) echo '["torch"]' ;;
+  *torch.cuda.is_available*) echo 'probe must not run when torch is missing' >&2; exit 1 ;;
+esac
+exit 0
+`)
+	invalidateTorchProbeCache()
+	status := manager.statusForHardware(context.Background(), HardwareCUDA)
+	if status.Ready {
+		t.Fatal("status is ready when torch is missing")
+	}
+	if status.TorchProbeFailed() {
+		t.Fatal("a missing torch must not be recorded as a probe failure, or the installer is skipped")
+	}
+	if len(status.MissingPackages) != 1 || status.MissingPackages[0] != "torch" {
+		t.Fatalf("MissingPackages = %#v, want [torch]", status.MissingPackages)
+	}
+}
+
+func TestStatusTreatsUnimportableTorchAsInstallable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh fake python")
+	}
+	manager := NewRuntimeManagerAt(t.TempDir())
+	writeFakePythonAt(t, manager.PythonPath(), `case "$*" in
+  *importlib.util*) echo '[]' ;;
+  *torch.cuda.is_available*) echo '{"error":"libcudart.so.12: cannot open shared object file"}' ;;
+esac
+exit 0
+`)
+	invalidateTorchProbeCache()
+	status := manager.statusForHardware(context.Background(), HardwareCUDA)
+	if status.Ready {
+		t.Fatal("status is ready when torch cannot be imported")
+	}
+	if status.TorchProbeFailed() {
+		t.Fatal("an unimportable torch must allow the installer to repair it")
+	}
+	if len(status.MissingPackages) != 1 || status.MissingPackages[0] != "torch" {
+		t.Fatalf("MissingPackages = %#v, want [torch]", status.MissingPackages)
+	}
+	if !strings.Contains(status.Error, "libcudart.so.12") {
+		t.Fatalf("status error = %q, want the import failure detail", status.Error)
+	}
+}
+
+func TestEnsureTorchAcceleratorReinstallsUnimportableTorch(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh fake python")
+	}
+	manager := NewRuntimeManagerAt(t.TempDir())
+	fixed := filepath.Join(t.TempDir(), "torch-fixed")
+	t.Setenv("TEST_TORCH_FIXED", fixed)
+	writeFakePythonAt(t, manager.PythonPath(), `case "$*" in
+  *torch.cuda.is_available*)
+    if [ -f "$TEST_TORCH_FIXED" ]; then
+      echo '{"version":"2.15.0+cu128","cuda_version":"12.8","hip_version":"","cuda_available":true,"device_count":2,"device_name":"RTX 4090"}'
+    else
+      echo '{"error":"libcudart.so.12: cannot open shared object file"}'
+    fi ;;
+esac
+exit 0
+`)
+	argsFile := filepath.Join(t.TempDir(), "uv-args")
+	t.Setenv("TEST_UV_ARGS_FILE", argsFile)
+	writeFakePythonAt(t, manager.uvPath(), `touch "$TEST_TORCH_FIXED"; printf '%s\n' "$*" > "$TEST_UV_ARGS_FILE"`)
+
+	var steps []string
+	err := manager.ensureTorchAccelerator(context.Background(), manager.PythonPath(), HardwareCUDA,
+		PackageIndexes{TorchFindLinksURL: aliyunTorchRoot + "/cu128", PyPIIndexURL: aliyunPyPIIndex},
+		func(step string, _, _ int) { steps = append(steps, step) })
+	if err != nil {
+		t.Fatalf("ensureTorchAccelerator() error = %v, want the reinstall to repair torch", err)
+	}
+	args, readErr := os.ReadFile(argsFile)
+	if readErr != nil {
+		t.Fatalf("uv was not called: %v", readErr)
+	}
+	if !strings.Contains(string(args), "--reinstall") {
+		t.Fatalf("uv args = %q, want --reinstall", string(args))
+	}
+	if len(steps) == 0 || steps[0] != "reinstall PyTorch after a failed import" {
+		t.Fatalf("progress steps = %v, want the failed-import reinstall first", steps)
+	}
+}
+
+func TestEnsureTorchAcceleratorKeepsCUDABuild(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh fake python")
+	}
+	manager := NewRuntimeManagerAt(t.TempDir())
+	writeFakePythonAt(t, manager.PythonPath(), `printf '%s' '{"version":"2.15.0+cu128","cuda_version":"12.8","hip_version":"","cuda_available":false,"device_count":0,"device_name":""}'`)
+	argsFile := filepath.Join(t.TempDir(), "uv-args")
+	t.Setenv("TEST_UV_ARGS_FILE", argsFile)
+	writeFakePythonAt(t, manager.uvPath(), `printf '%s\n' "$*" > "$TEST_UV_ARGS_FILE"`)
+
+	err := manager.ensureTorchAccelerator(context.Background(), manager.PythonPath(), HardwareCUDA,
+		PackageIndexes{TorchFindLinksURL: aliyunTorchRoot + "/cu128", PyPIIndexURL: aliyunPyPIIndex},
+		func(string, int, int) {})
+	if err == nil || !strings.Contains(err.Error(), "cannot see a device") {
+		t.Fatalf("ensureTorchAccelerator() error = %v, want the driver hint", err)
+	}
+	if _, statErr := os.Stat(argsFile); statErr == nil {
+		t.Fatal("ensureTorchAccelerator reinstalled a CUDA build")
+	}
+}
+
+func TestEnsureTorchAcceleratorReinstallsCPUWheel(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh fake python")
+	}
+	manager := NewRuntimeManagerAt(t.TempDir())
+	writeFakePythonAt(t, manager.PythonPath(), `printf '%s' '{"version":"2.15.0+cpu","cuda_version":"","hip_version":"","cuda_available":false,"device_count":0,"device_name":""}'`)
+	argsFile := filepath.Join(t.TempDir(), "uv-args")
+	t.Setenv("TEST_UV_ARGS_FILE", argsFile)
+	writeFakePythonAt(t, manager.uvPath(), `printf '%s\n' "$*" > "$TEST_UV_ARGS_FILE"`)
+
+	var steps []string
+	err := manager.ensureTorchAccelerator(context.Background(), manager.PythonPath(), HardwareCUDA,
+		PackageIndexes{TorchFindLinksURL: aliyunTorchRoot + "/cu128", PyPIIndexURL: aliyunPyPIIndex},
+		func(step string, _, _ int) { steps = append(steps, step) })
+	if err == nil || !strings.Contains(err.Error(), "still cannot see a CUDA device") {
+		t.Fatalf("ensureTorchAccelerator() error = %v, want the post-reinstall failure", err)
+	}
+	if len(steps) == 0 || !strings.Contains(steps[0], "reinstall PyTorch") {
+		t.Fatalf("progress steps = %#v, want a reinstall step", steps)
+	}
+	args, readErr := os.ReadFile(argsFile)
+	if readErr != nil {
+		t.Fatalf("fake uv was not called: %v", readErr)
+	}
+	for _, want := range []string{"--reinstall", "torch", "--find-links", aliyunTorchRoot + "/cu128"} {
+		if !strings.Contains(string(args), want) {
+			t.Fatalf("uv args = %q, want %q", string(args), want)
+		}
 	}
 }

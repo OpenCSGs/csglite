@@ -1026,8 +1026,18 @@ var newDiffusersEngine = func(ctx context.Context, modelName, modelDir string, r
 	return imagegen.NewDiffusersEngine(ctx, modelName, modelDir, runtimeManager)
 }
 var ensureImageRuntimeReady = func(ctx context.Context, runtimeManager *imagegen.RuntimeManager, progress imagegen.ProgressFunc, upgradePackages bool) error {
-	if status := runtimeManager.Status(ctx); status.Ready && !upgradePackages {
+	status := runtimeManager.Status(ctx)
+	if status.Ready && !upgradePackages {
 		return nil
+	}
+	if !upgradePackages && status.TorchProbeFailed() {
+		// A probe that timed out or could not run (broken interpreter,
+		// canceled request) says nothing about the installed wheel.
+		// Reinstalling would repeat the same probe without fixing anything,
+		// so surface the probe error instead. An unimportable wheel is not
+		// reported this way: Status lists torch as missing so the install
+		// below repairs it.
+		return &imagegen.RuntimeNotReadyError{Status: status}
 	}
 	_, err := runtimeManager.InstallWithProgressOptions(ctx, progress, upgradePackages)
 	return err

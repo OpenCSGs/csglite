@@ -284,6 +284,23 @@ func formatRuntimeStatus(kind runtimeKind, status imagegen.RuntimeStatus) string
 	}
 	fmt.Fprintf(&b, "  venv: %s\n", status.VenvDir)
 	fmt.Fprintf(&b, "  hardware: %s\n", status.Hardware)
+	if status.TorchVersion != "" {
+		build := "cpu-only"
+		switch {
+		case status.TorchHIPVersion != "":
+			build = "rocm " + status.TorchHIPVersion
+		case status.TorchCUDAVersion != "":
+			build = "cuda " + status.TorchCUDAVersion
+		case status.TorchCUDA:
+			build = "cuda"
+		}
+		if status.TorchDevice != "" {
+			build += ", " + status.TorchDevice
+		} else if !status.TorchCUDA && (status.TorchCUDAVersion != "" || status.TorchHIPVersion != "") {
+			build += ", no device"
+		}
+		fmt.Fprintf(&b, "  torch: %s (%s)\n", status.TorchVersion, build)
+	}
 	if status.DiffusersVersion != "" {
 		if status.DiffusersLatestVersion != "" {
 			fmt.Fprintf(&b, "  diffusers: %s (latest: %s)\n", status.DiffusersVersion, status.DiffusersLatestVersion)

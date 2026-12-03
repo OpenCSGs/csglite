@@ -114,9 +114,30 @@ def _safetensors_is_valid(model_dir):
         return False
 
 
+def _cuda_available():
+    try:
+        import torch
+    except Exception:
+        return False
+    return bool(torch.cuda.is_available())
+
+
+def _warn_cuda_fallback():
+    # Hardware detection decides which wheel to install, but an existing venv
+    # may still hold a CPU-only torch (issue #370). Trusting the flag would then
+    # move models to a device that does not exist and crash the worker.
+    print(
+        "[asr] PyTorch cannot see a CUDA device; falling back to the CPU",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
 def _device_for_funasr(hardware):
     if hardware == "cuda":
-        return "cuda:0"
+        if _cuda_available():
+            return "cuda:0"
+        _warn_cuda_fallback()
     if hardware == "mps":
         return "mps"
     return "cpu"
@@ -124,7 +145,9 @@ def _device_for_funasr(hardware):
 
 def _device_for_transformers(hardware):
     if hardware == "cuda":
-        return 0
+        if _cuda_available():
+            return 0
+        _warn_cuda_fallback()
     if hardware == "mps":
         return "mps"
     return -1

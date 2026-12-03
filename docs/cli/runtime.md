@@ -13,7 +13,12 @@ csghub-lite runtime upgrade [image|asr|tts] [--pipeline 类名]
 
 三类模型分别运行在各自的 Python 虚拟环境中，位于 csghub-lite 存储根目录下（默认 `~/.csghub-lite`）：
 
-- `status` 不带参数时显示全部三个运行时的就绪状态；image 运行时还会显示已安装和最新可用的 diffusers 版本
+- `status` 不带参数时显示全部三个运行时的就绪状态；image 运行时还会显示已安装和最新可用的 diffusers 版本，检测到 GPU 时还会显示 venv 内 PyTorch 的实际构建（`torch:` 一行）
+- image 运行时会在检测到 GPU 时探测 PyTorch 能否真正使用它：如果安装的是 CPU-only wheel，`status` 会显示 not ready 并说明原因，`runtime upgrade` 会自动从对应的 CUDA/ROCm 索引重装 PyTorch
+- 如果 PyTorch 本身是 CUDA/ROCm 构建但看不到设备，`status` 会提示检查驱动、设备权限和 `CUDA_VISIBLE_DEVICES`（ROCm 为 `HIP_VISIBLE_DEVICES`），这种情况不会重复下载 PyTorch；如果确认要用 CPU，设置 `CSGHUB_LITE_AI_RUNTIME_DEVICE=cpu` 后重启服务，运行时会跳过 GPU 检测并按 CPU 安装
+- GPU 容器里如果只有 `/dev/nvidia*` 和驱动库、没有 `nvidia-smi`，也会被识别为 CUDA；只有 `/proc/driver/nvidia/version` 不算，因为它是宿主内核视图，CPU 容器里也存在
+- ROCm 需要同时看到 ROCm userspace 和 `/dev/kfd`，两者缺一按 CPU 处理
+- ASR/TTS worker 在 PyTorch 看不到 GPU 时会回退到 CPU，并在日志里说明
 - `upgrade` 不带参数时升级 image（Diffusers）运行时；运行时缺失时也会执行完整安装
 - `image` 可用别名 `diffusers`；升级 ASR 或 TTS 运行时会同时以最新版本重装 PyTorch，下载量可能较大
 - `--pipeline` 只适用于 image 运行时：升级后验证已安装的 diffusers 是否提供该 Pipeline 类（必须是 DiffusionPipeline 子类，例如 `QwenImage21Pipeline`），缺失时命令以非零退出并提示

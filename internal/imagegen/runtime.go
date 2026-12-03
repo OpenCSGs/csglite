@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/opencsgs/csglite/internal/config"
+	"github.com/opencsgs/csglite/internal/hardware"
 	"github.com/opencsgs/csglite/internal/model"
 )
 
@@ -40,9 +41,11 @@ const (
 	regionEnv             = "CSGHUB_LITE_REGION"
 	torchIndexOverrideEnv = "CSGHUB_LITE_TORCH_INDEX_URL"
 	pypiIndexOverrideEnv  = "CSGHUB_LITE_PYPI_INDEX_URL"
+	aiRuntimeDeviceEnv    = "CSGHUB_LITE_AI_RUNTIME_DEVICE"
 )
 
 var requiredPythonPackages = []string{
+	"torch",
 	"diffusers",
 	"transformers",
 	"accelerate",
@@ -162,11 +165,31 @@ type RuntimeStatus struct {
 	Arch                   string       `json:"arch"`
 	Hardware               HardwareKind `json:"hardware"`
 	TorchIndexURL          string       `json:"torch_index_url,omitempty"`
+	TorchVersion           string       `json:"torch_version,omitempty"`
+	TorchCUDAVersion       string       `json:"torch_cuda_version,omitempty"`
+	TorchHIPVersion        string       `json:"torch_hip_version,omitempty"`
+	TorchCUDA              bool         `json:"torch_cuda_available"`
+	TorchDevice            string       `json:"torch_device,omitempty"`
 	MissingPackages        []string     `json:"missing_packages,omitempty"`
 	InstallCommand         []string     `json:"install_command,omitempty"`
 	Error                  string       `json:"error,omitempty"`
 	DiffusersVersion       string       `json:"diffusers_version,omitempty"`
 	DiffusersLatestVersion string       `json:"diffusers_latest_version,omitempty"`
+
+	// torchProbeFailed is set when Status tried to probe the venv's PyTorch
+	// build and the probe itself failed without proving the wheel unusable
+	// (timeout, canceled caller, broken interpreter). An unimportable wheel is
+	// reported through MissingPackages instead, because reinstalling it does
+	// repair it; callers must not answer this flag with a reinstall.
+	torchProbeFailed bool
+}
+
+// TorchProbeFailed reports whether the last Status call could not probe the
+// venv's PyTorch build (timeout, broken interpreter). Callers that auto-install
+// on a not-ready status should skip the install in this case and surface the
+// probe error instead.
+func (s RuntimeStatus) TorchProbeFailed() bool {
+	return s.torchProbeFailed
 }
 
 type RuntimeManifest struct {
@@ -390,7 +413,10 @@ func (m *RuntimeManager) venvIsOlderThan(ctx context.Context, hostPython string)
 }
 
 func (m *RuntimeManager) Status(ctx context.Context) RuntimeStatus {
-	hardware := DetectHardware()
+	return m.statusForHardware(ctx, DetectHardware())
+}
+
+func (m *RuntimeManager) statusForHardware(ctx context.Context, hardware HardwareKind) RuntimeStatus {
 	status := RuntimeStatus{
 		RuntimeDir:    m.rootDir,
 		VenvDir:       m.VenvDir(),
@@ -404,21 +430,264 @@ func (m *RuntimeManager) Status(ctx context.Context) RuntimeStatus {
 
 	if _, err := os.Stat(status.Python); err != nil {
 		status.Error = "Diffusers runtime is not installed"
-		status.MissingPackages = append([]string{"torch"}, requiredPythonPackages...)
+		status.MissingPackages = append([]string(nil), requiredPythonPackages...)
 		return status
 	}
 	missing, err := missingPackages(ctx, status.Python, requiredPythonPackages)
 	if err != nil {
 		status.Error = err.Error()
-		status.MissingPackages = append([]string{"torch"}, requiredPythonPackages...)
+		status.MissingPackages = append([]string(nil), requiredPythonPackages...)
 		return status
 	}
 	status.MissingPackages = missing
 	status.Ready = len(missing) == 0
 	if !status.Ready {
 		status.Error = "Diffusers runtime is missing Python packages"
+		return status
+	}
+	if hardware != HardwareCUDA && hardware != HardwareROCm {
+		return status
+	}
+	info, err := m.probeTorchAccelerator(ctx, status.Python)
+	if err != nil {
+		status.Ready = false
+		if errors.Is(err, errTorchImportFailed) {
+			// find_spec still finds a wheel that cannot be imported, so this
+			// case is not in MissingPackages. Report it as missing anyway:
+			// reinstalling torch repairs the wheel, and recording it as a
+			// probe failure would skip the install.
+			status.MissingPackages = append(status.MissingPackages, "torch")
+			status.Error = "Diffusers runtime cannot import torch: " + err.Error()
+			return status
+		}
+		status.Error = err.Error()
+		status.torchProbeFailed = true
+		return status
+	}
+	applyTorchProbe(&status, info)
+	if !info.CUDAAvailable {
+		status.Ready = false
+		status.Error = torchAcceleratorError(info, hardware)
 	}
 	return status
+}
+
+// torchProbe is what the runtime venv reports about its PyTorch build. A GPU
+// host whose venv holds a CPU-only wheel passes every package check but runs
+// image generation on the CPU, so Status probes this instead of trusting the
+// wheel family chosen at install time.
+type torchProbe struct {
+	Version       string `json:"version"`
+	CUDAVersion   string `json:"cuda_version"`
+	HIPVersion    string `json:"hip_version"`
+	CUDAAvailable bool   `json:"cuda_available"`
+	DeviceCount   int    `json:"device_count"`
+	DeviceName    string `json:"device_name"`
+}
+
+const (
+	torchProbeTimeout       = 90 * time.Second
+	torchProbeCacheTTL      = 5 * time.Minute
+	torchProbeErrorCacheTTL = 30 * time.Second
+)
+
+var torchProbeCache struct {
+	mu   sync.Mutex
+	key  string
+	at   time.Time
+	info torchProbe
+	err  error
+}
+
+// probeTorchAccelerator runs the venv's own torch probe. Importing torch takes
+// seconds on a CUDA build and Status is served to the settings and image pages,
+// so a successful probe is cached for a few minutes. A failed probe is cached
+// only briefly: it still stops a broken runtime from spawning a Python process
+// on every status poll, but a transient failure (a timeout, a busy machine)
+// clears quickly instead of keeping the runtime not ready. Failures caused by
+// the caller going away are not cached at all, because the next Status call
+// would otherwise report not ready and trigger a reinstall.
+func (m *RuntimeManager) probeTorchAccelerator(ctx context.Context, python string) (torchProbe, error) {
+	if info, err, ok := cachedTorchProbe(python); ok {
+		return info, err
+	}
+
+	info, err := probeTorchRuntime(ctx, python)
+	if ctx.Err() != nil {
+		// The caller canceled (for example the settings page was closed). The
+		// killed probe says nothing about the runtime, so do not cache it.
+		return info, err
+	}
+	torchProbeCache.mu.Lock()
+	torchProbeCache.key = python
+	torchProbeCache.at = time.Now()
+	torchProbeCache.info = info
+	torchProbeCache.err = err
+	torchProbeCache.mu.Unlock()
+	return info, err
+}
+
+func cachedTorchProbe(python string) (torchProbe, error, bool) {
+	torchProbeCache.mu.Lock()
+	defer torchProbeCache.mu.Unlock()
+	if torchProbeCache.key != python {
+		return torchProbe{}, nil, false
+	}
+	ttl := torchProbeCacheTTL
+	if torchProbeCache.err != nil {
+		ttl = torchProbeErrorCacheTTL
+	}
+	if time.Since(torchProbeCache.at) >= ttl {
+		return torchProbe{}, nil, false
+	}
+	return torchProbeCache.info, torchProbeCache.err, true
+}
+
+func invalidateTorchProbeCache() {
+	torchProbeCache.mu.Lock()
+	torchProbeCache.key = ""
+	torchProbeCache.at = time.Time{}
+	torchProbeCache.info = torchProbe{}
+	torchProbeCache.err = nil
+	torchProbeCache.mu.Unlock()
+}
+
+// errTorchImportFailed marks a probe where torch is installed but cannot be
+// imported. Unlike a timeout or a broken interpreter, the wheel itself is
+// unusable, so reinstalling it is the repair.
+var errTorchImportFailed = errors.New("importing torch failed")
+
+func probeTorchRuntime(ctx context.Context, python string) (torchProbe, error) {
+	ctx, cancel := context.WithTimeout(ctx, torchProbeTimeout)
+	defer cancel()
+	script := `import json
+try:
+    import torch
+except Exception as exc:
+    print(json.dumps({"error": str(exc)}))
+    raise SystemExit(0)
+info = {
+    "version": getattr(torch, "__version__", ""),
+    "cuda_version": torch.version.cuda or "",
+    "hip_version": getattr(torch.version, "hip", None) or "",
+    "cuda_available": bool(torch.cuda.is_available()),
+    "device_count": 0,
+    "device_name": "",
+}
+try:
+    info["device_count"] = int(torch.cuda.device_count())
+    if info["device_count"] > 0:
+        info["device_name"] = torch.cuda.get_device_name(0)
+except Exception:
+    pass
+print(json.dumps(info))
+`
+	out, err := exec.CommandContext(ctx, python, "-c", script).Output()
+	if err != nil {
+		return torchProbe{}, fmt.Errorf("probing PyTorch accelerator support: %w", err)
+	}
+	var payload struct {
+		torchProbe
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(out, &payload); err != nil {
+		return torchProbe{}, fmt.Errorf("decoding PyTorch accelerator probe: %w", err)
+	}
+	if payload.Error != "" {
+		return torchProbe{}, fmt.Errorf("%w: %s", errTorchImportFailed, payload.Error)
+	}
+	return payload.torchProbe, nil
+}
+
+func applyTorchProbe(status *RuntimeStatus, info torchProbe) {
+	status.TorchVersion = info.Version
+	status.TorchCUDAVersion = info.CUDAVersion
+	status.TorchHIPVersion = info.HIPVersion
+	status.TorchCUDA = info.CUDAAvailable
+	status.TorchDevice = info.DeviceName
+}
+
+func acceleratorLabel(hardware HardwareKind) string {
+	if hardware == HardwareROCm {
+		return "ROCm"
+	}
+	return "CUDA"
+}
+
+func acceleratorVisibilityEnv(hardware HardwareKind) string {
+	if hardware == HardwareROCm {
+		return "HIP_VISIBLE_DEVICES"
+	}
+	return "CUDA_VISIBLE_DEVICES"
+}
+
+// torchBuildSupportsAccelerator reports whether the wheel was built for the
+// hardware family we detected. A CUDA build whose device is not visible
+// (driver, permissions, CUDA_VISIBLE_DEVICES) must not be reinstalled: another
+// download cannot make the device appear.
+func torchBuildSupportsAccelerator(info torchProbe, hardware HardwareKind) bool {
+	if hardware == HardwareROCm {
+		return info.HIPVersion != ""
+	}
+	return info.CUDAVersion != ""
+}
+
+// torchAcceleratorError explains why a torch build that should use hardware
+// cannot see it, and what to do about it.
+func torchAcceleratorError(info torchProbe, hardware HardwareKind) string {
+	if torchBuildSupportsAccelerator(info, hardware) {
+		return fmt.Sprintf(
+			"PyTorch %s has %s support but cannot see a device; check the GPU driver, device permissions, and %s, or set %s=cpu to run on the CPU",
+			info.Version, acceleratorLabel(hardware), acceleratorVisibilityEnv(hardware), aiRuntimeDeviceEnv,
+		)
+	}
+	return fmt.Sprintf(
+		"PyTorch %s was installed without %s support; reinstall the image runtime with the %s wheels (csghub-lite runtime upgrade)",
+		info.Version, acceleratorLabel(hardware), acceleratorLabel(hardware),
+	)
+}
+
+// ensureTorchAccelerator verifies that the venv's torch can see the GPU whose
+// wheel family was chosen. uv treats an existing +cpu wheel as satisfying
+// "torch", so a runtime installed while hardware detection missed the GPU
+// keeps that wheel forever unless it is explicitly reinstalled.
+func (m *RuntimeManager) ensureTorchAccelerator(ctx context.Context, python string, hardware HardwareKind, indexes PackageIndexes, progress ProgressFunc) error {
+	if hardware != HardwareCUDA && hardware != HardwareROCm {
+		return nil
+	}
+	info, err := probeTorchRuntime(ctx, python)
+	if errors.Is(err, errTorchImportFailed) {
+		// The wheel is present but unusable. A plain install leaves it in
+		// place because uv only checks the version, so reinstall it before
+		// deciding anything about the accelerator.
+		progress("reinstall PyTorch after a failed import", 5, 6)
+		if err := m.uvPipInstallReinstall(ctx, python, indexes, torchPackages); err != nil {
+			return fmt.Errorf("reinstalling PyTorch after a failed import: %w", err)
+		}
+		info, err = probeTorchRuntime(ctx, python)
+	}
+	if err != nil {
+		return fmt.Errorf("verifying PyTorch accelerator support: %w", err)
+	}
+	if info.CUDAAvailable {
+		return nil
+	}
+	if torchBuildSupportsAccelerator(info, hardware) {
+		return errors.New(torchAcceleratorError(info, hardware))
+	}
+	progress("reinstall PyTorch with "+acceleratorLabel(hardware)+" support", 5, 6)
+	if err := m.uvPipInstallReinstall(ctx, python, indexes, torchPackages); err != nil {
+		return fmt.Errorf("reinstalling PyTorch with %s support: %w", acceleratorLabel(hardware), err)
+	}
+	info, err = probeTorchRuntime(ctx, python)
+	if err != nil {
+		return fmt.Errorf("verifying PyTorch accelerator support after reinstalling: %w", err)
+	}
+	if !info.CUDAAvailable {
+		return fmt.Errorf("PyTorch %s still cannot see a %s device after reinstalling; check that the %s wheels are available from %s",
+			info.Version, acceleratorLabel(hardware), acceleratorLabel(hardware), redactIndexURL(torchSourceURL(indexes)))
+	}
+	return nil
 }
 
 // StatusWithVersions returns Status enriched with the installed diffusers
@@ -927,6 +1196,10 @@ func (m *RuntimeManager) InstallWithProgressOptions(ctx context.Context, progres
 	if err := m.uvPipInstall(ctx, python, torchIndexes, torchPackages, false, true); err != nil {
 		return m.Status(ctx), fmt.Errorf("installing PyTorch: %w", err)
 	}
+	if err := m.ensureTorchAccelerator(ctx, python, hardware, torchIndexes, progress); err != nil {
+		return m.Status(ctx), err
+	}
+	invalidateTorchProbeCache()
 	// transformers carries no upper bound here on purpose: every Diffusers
 	// that runs Qwen-Image-2.1 (0.41.0+) requires huggingface-hub>=1.32, while
 	// all transformers 4.x cap hub below 1.0, so a transformers<5.0 bound would
@@ -1249,23 +1522,93 @@ func (m *RuntimeManager) venvInstallCommand(hw HardwareKind, torchPkgs, packages
 	return cmd
 }
 
+// DetectHardware picks the PyTorch wheel family before torch is installed.
+// nvidia-smi is the strongest signal, but GPU containers often ship the driver
+// libraries and device nodes without the binary, so those count too. Getting
+// this wrong installs a CPU-only wheel and silently runs image generation on
+// the CPU (issue #370).
+//
+// CSGHUB_LITE_AI_RUNTIME_DEVICE=cpu forces the CPU path. It is an escape hatch
+// for GPU hosts where the device is visible to detection but unusable by
+// torch (broken driver, missing libraries, CUDA_VISIBLE_DEVICES=""): without
+// it those hosts cannot run image generation at all. macOS is excluded because
+// MPS is the intended accelerator there and the override targets CUDA/ROCm
+// wheel-family misdetection; forcing CPU would silently disable MPS.
 func DetectHardware() HardwareKind {
-	switch runtime.GOOS {
+	if hw, ok := hardwareOverride(runtime.GOOS, os.Getenv(aiRuntimeDeviceEnv)); ok {
+		return hw
+	}
+	return detectHardware(runtime.GOOS, pathExists, exec.LookPath, hardware.ResolveNVIDIASMI)
+}
+
+func hardwareOverride(goos, value string) (HardwareKind, bool) {
+	if goos == "darwin" {
+		return "", false
+	}
+	if strings.EqualFold(strings.TrimSpace(value), "cpu") {
+		return HardwareCPU, true
+	}
+	return "", false
+}
+
+func detectHardware(goos string, exists func(string) bool, lookPath func(string) (string, error), resolveNVIDIASMI func() (string, error)) HardwareKind {
+	switch goos {
 	case "darwin":
 		return HardwareMPS
 	case "linux":
-		if commandExists("nvidia-smi") {
+		if hasNVIDIAGPU(goos, exists, resolveNVIDIASMI) {
 			return HardwareCUDA
 		}
-		if commandExists("rocminfo") || commandExists("rocm-smi") || pathExists("/opt/rocm") {
+		if hasROCmGPU(exists, lookPath) {
 			return HardwareROCm
 		}
 	case "windows":
-		if commandExists("nvidia-smi") {
+		if hasNVIDIAGPU(goos, exists, resolveNVIDIASMI) {
 			return HardwareCUDA
 		}
 	}
 	return HardwareCPU
+}
+
+// hasNVIDIAGPU accepts the device nodes and nvidia-smi as proof: GPU containers
+// commonly mount the driver libraries and /dev/nvidia* without the nvidia-smi
+// binary (issue #370). NVIDIA_VISIBLE_DEVICES is deliberately not consulted,
+// because CUDA base images set it in their own environment even when no GPU is
+// attached; trusting it would turn a working CPU setup into a failing CUDA
+// one. /proc/driver/nvidia/version is not consulted either: /proc reflects the
+// host kernel, so it is visible in containers that were started without GPU
+// devices, which would make every CPU container on a GPU host look like CUDA.
+func hasNVIDIAGPU(goos string, exists func(string) bool, resolveNVIDIASMI func() (string, error)) bool {
+	if _, err := resolveNVIDIASMI(); err == nil {
+		return true
+	}
+	if goos != "linux" {
+		return false
+	}
+	for _, path := range []string{"/dev/nvidia0", "/dev/nvidiactl"} {
+		if exists(path) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasROCmGPU requires both ROCm userspace (the tools or /opt/rocm) and the
+// /dev/kfd device node. Userspace alone is not proof: a ROCm-capable image
+// started without the device is still a CPU runtime, and choosing the ROCm
+// wheel there would install it and then block image generation. /dev/kfd alone
+// is not proof either, because AMD display systems load it without ROCm.
+func hasROCmGPU(exists func(string) bool, lookPath func(string) (string, error)) bool {
+	if !exists("/dev/kfd") {
+		return false
+	}
+	if _, err := lookPath("rocminfo"); err == nil {
+		return true
+	}
+	if _, err := lookPath("rocm-smi"); err == nil {
+		return true
+	}
+	return exists("/opt/rocm")
 }
 
 func TorchIndexURL(hw HardwareKind) string {
@@ -2067,6 +2410,19 @@ func (m *RuntimeManager) uvPipInstall(ctx context.Context, python string, indexe
 	return runCommandEnv(ctx, m.installSubprocessEnv(), m.uvPath(), args...)
 }
 
+// uvPipInstallReinstall replaces the given packages even when the installed
+// version satisfies the request. A plain install leaves an existing +cpu torch
+// in place, which is how a GPU host can keep a CPU wheel indefinitely.
+func (m *RuntimeManager) uvPipInstallReinstall(ctx context.Context, python string, indexes PackageIndexes, packages []string) error {
+	if len(packages) == 0 {
+		return nil
+	}
+	args := []string{"pip", "install", "--python", python, "--reinstall"}
+	args = append(args, packages...)
+	args = append(args, torchInstallIndexArgs(indexes)...)
+	return runCommandEnv(ctx, m.installSubprocessEnv(), m.uvPath(), args...)
+}
+
 // uvPipInstallTarget installs into a plain directory instead of the venv, so a
 // package can be present for one backend without changing what every other
 // backend imports. --no-deps is deliberate: the overlay holds only the packages
@@ -2257,11 +2613,6 @@ func isHTMLLine(line string) bool {
 		}
 	}
 	return false
-}
-
-func commandExists(name string) bool {
-	_, err := exec.LookPath(name)
-	return err == nil
 }
 
 func pathExists(path string) bool {
