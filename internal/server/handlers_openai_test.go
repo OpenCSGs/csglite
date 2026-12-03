@@ -1688,3 +1688,74 @@ func TestHandleOpenAIChatCompletionsProxyStreamRecordsOnMidStreamError(t *testin
 		t.Fatalf("output tokens = 0, want >0 (should estimate from partial stream content)")
 	}
 }
+
+func TestHandleOpenAIResponsesForwardsTextFormat(t *testing.T) {
+	cases := []struct {
+		name   string
+		format string
+		check  func(t *testing.T, got interface{})
+	}{
+		{
+			name:   "json_schema",
+			format: `{"type":"json_schema","name":"pick","strict":true,"schema":{"type":"object","properties":{"answer":{"enum":["A","B"]}}}}`,
+			check: func(t *testing.T, got interface{}) {
+				format, ok := got.(map[string]interface{})
+				if !ok || format["type"] != "json_schema" {
+					t.Fatalf("response_format = %#v", got)
+				}
+				schema, ok := format["json_schema"].(map[string]interface{})
+				if !ok || schema["name"] != "pick" || schema["strict"] != true || schema["schema"] == nil {
+					t.Fatalf("response_format.json_schema = %#v", format["json_schema"])
+				}
+			},
+		},
+		{
+			name:   "json_object",
+			format: `{"type":"json_object"}`,
+			check: func(t *testing.T, got interface{}) {
+				format, ok := got.(map[string]interface{})
+				if !ok || format["type"] != "json_object" || len(format) != 1 {
+					t.Fatalf("response_format = %#v", got)
+				}
+			},
+		},
+		{
+			name:   "text",
+			format: `{"type":"text"}`,
+			check: func(t *testing.T, got interface{}) {
+				if got != nil {
+					t.Fatalf("response_format = %#v, want unset", got)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := &fakeChatCompletionEngine{
+				resp: api.OpenAIChatResponse{
+					ID:      "chatcmpl-test",
+					Object:  "chat.completion",
+					Created: 123,
+					Model:   "test/model",
+					Choices: []api.OpenAIChoice{{
+						Index:   0,
+						Message: &api.Message{Role: "assistant", Content: `{"answer":"A"}`},
+					}},
+				},
+			}
+			s := newTestServerWithConfig(t, &config.Config{ModelDir: t.TempDir()})
+			s.engines["test/model"] = &managedEngine{engine: engine, numCtx: 8192, numParallel: 1}
+
+			body := `{"model":"test/model","input":"A or B?","text":{"format":` + tc.format + `}}`
+			req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+			w := httptest.NewRecorder()
+
+			s.handleOpenAIResponses(w, req)
+
+			if w.Code != http.StatusOK {
+				t.Fatalf("unexpected status code: %d body=%s", w.Code, w.Body.String())
+			}
+			tc.check(t, engine.lastReq["response_format"])
+		})
+	}
+}

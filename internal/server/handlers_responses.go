@@ -23,6 +23,11 @@ type openAIResponsesRequest struct {
 	Tools             []map[string]interface{} `json:"tools,omitempty"`
 	ToolChoice        interface{}              `json:"tool_choice,omitempty"`
 	ParallelToolCalls *bool                    `json:"parallel_tool_calls,omitempty"`
+	Text              *openAIResponsesText     `json:"text,omitempty"`
+}
+
+type openAIResponsesText struct {
+	Format map[string]interface{} `json:"format,omitempty"`
 }
 
 // POST /v1/responses -- minimal OpenAI Responses API compatibility for Codex/OpenAI SDK clients.
@@ -391,7 +396,32 @@ func responsesRequestToOpenAIChatRequest(req openAIResponsesRequest) (api.OpenAI
 	if toolChoice := responsesToolChoiceToOpenAI(req.ToolChoice); toolChoice != nil {
 		chatReq.ToolChoice = toolChoice
 	}
+	if req.Text != nil {
+		chatReq.ResponseFormat = responsesTextFormatToOpenAI(req.Text.Format)
+	}
 	return chatReq, nil
+}
+
+// responsesTextFormatToOpenAI maps a Responses API text.format object to the
+// Chat Completions response_format shape. Responses flattens the json_schema
+// fields (name, schema, strict, description) into the format object, while
+// Chat Completions nests them under "json_schema".
+func responsesTextFormatToOpenAI(format map[string]interface{}) map[string]interface{} {
+	formatType, _ := format["type"].(string)
+	switch formatType {
+	case "json_object":
+		return map[string]interface{}{"type": "json_object"}
+	case "json_schema":
+		schema := map[string]interface{}{}
+		for _, key := range []string{"name", "schema", "strict", "description"} {
+			if value, ok := format[key]; ok {
+				schema[key] = value
+			}
+		}
+		return map[string]interface{}{"type": "json_schema", "json_schema": schema}
+	default:
+		return nil
+	}
 }
 
 func responsesRequestOpenAIMessages(req openAIResponsesRequest) ([]api.Message, error) {
