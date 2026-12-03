@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
@@ -48,6 +49,10 @@ func normalizeLocalModel(m *LocalModel) {
 }
 
 func EnsureLocalModelFiles(modelDir string, m *LocalModel) (bool, error) {
+	return ensureLocalModelFiles(context.Background(), modelDir, m)
+}
+
+func ensureLocalModelFiles(ctx context.Context, modelDir string, m *LocalModel) (bool, error) {
 	if m == nil {
 		return false, nil
 	}
@@ -66,6 +71,9 @@ func EnsureLocalModelFiles(modelDir string, m *LocalModel) (bool, error) {
 	err := filepath.WalkDir(modelDir, func(fullPath string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
+		}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		if fullPath == modelDir {
 			return nil
@@ -116,7 +124,7 @@ func EnsureLocalModelFiles(modelDir string, m *LocalModel) (bool, error) {
 			changed = true
 		}
 		if entry.SHA256 == "" {
-			sum, err := fileSHA256(fullPath)
+			sum, err := fileSHA256Context(ctx, fullPath)
 			if err != nil {
 				return err
 			}
@@ -180,6 +188,10 @@ func localModelFilePaths(entries []LocalModelFile) []string {
 }
 
 func fileSHA256(filePath string) (string, error) {
+	return fileSHA256Context(context.Background(), filePath)
+}
+
+func fileSHA256Context(ctx context.Context, filePath string) (string, error) {
 	f, err := os.Open(filePath)
 	if err != nil {
 		return "", err
@@ -187,7 +199,7 @@ func fileSHA256(filePath string) (string, error) {
 	defer f.Close()
 
 	sum := sha256.New()
-	if _, err := io.Copy(sum, f); err != nil {
+	if _, err := io.Copy(sum, contextReader{ctx, f}); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(sum.Sum(nil)), nil

@@ -847,3 +847,13 @@ func (m *Manager) LocalDeployments() []Deployment {
 	}
 	return m.deployments.list(false)
 }
+
+// ReadLocalDeployments reads the worker's saved execution receipts without
+// starting a cluster manager.
+func ReadLocalDeployments(dir string) ([]Deployment, error) {
+	store, err := openDeploymentStore(dir)
+	if err != nil {
+		return nil, err
+	}
+	return store.list(false), nil
+}

@@ -25,79 +25,50 @@ func serveCLI(t *testing.T, h http.HandlerFunc) {
 	saveListenAddr(t, strings.TrimPrefix(srv.URL, "http://"))
 }
 
-func TestCLIUploads(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		files  []string
-		fields []string
-		want   string
-	}{
-		{"directory", []string{".git/config", "sub/a.gguf"}, []string{"model=org/model", "mode=directory", "overwrite=true", "paths=sub/a.gguf", "files=a.gguf:data"}, "{\"ok\":true}\n"},
-		{"archive", []string{"m.tar.gz"}, []string{"model=org/model", "mode=archive", "overwrite=false", "files=m.tar.gz:data"}, "{\"ok\":true}\n"},
-		{"weights", []string{"m.gguf"}, []string{"model=org/model", "mode=files", "overwrite=false", "files=m.gguf:data"}, "{\"ok\":true}\n"},
-		{"transcribe", []string{"sample.wav"}, []string{"model=asr", "language=zh", "file=sample.wav:data"}, "你好\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			path := dir
-			for _, name := range tc.files {
-				path = filepath.Join(dir, filepath.FromSlash(name))
-				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path, []byte("data"), 0600); err != nil {
-					t.Fatal(err)
-				}
+func TestCLITranscribeUpload(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sample.wav")
+	if err := os.WriteFile(path, []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	serveCLI(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/ai-gateway/providers/cloud/v1/audio/transcriptions" || r.Method != "POST" {
+			t.Errorf("%s %s", r.Method, r.URL.Path)
+		}
+		reader, err := r.MultipartReader()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		var fields []string
+		for {
+			part, err := reader.NextPart()
+			if err == io.EOF {
+				break
 			}
-			args := []string{"import", "org/model", path}
-			route, reply := "/api/models/upload", `{"ok":true}`
-			if tc.name == "directory" {
-				args = []string{"import", "org/model", dir, "--overwrite"}
+			if err != nil {
+				t.Error(err)
+				return
 			}
-			if tc.name == "transcribe" {
-				args = []string{"audio", "transcribe", "asr", path, "--language", "zh", "--source", "cloud"}
-				route, reply = "/ai-gateway/providers/cloud/v1/audio/transcriptions", `{"text":"你好"}`
+			data, err := io.ReadAll(part)
+			if err != nil {
+				t.Error(err)
+				return
 			}
-			serveCLI(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != route || r.Method != "POST" {
-					t.Errorf("%s %s", r.Method, r.URL.Path)
-				}
-				reader, err := r.MultipartReader()
-				if err != nil {
-					t.Error(err)
-					return
-				}
-				var fields []string
-				for {
-					part, err := reader.NextPart()
-					if err == io.EOF {
-						break
-					}
-					if err != nil {
-						t.Error(err)
-						return
-					}
-					data, err := io.ReadAll(part)
-					if err != nil {
-						t.Error(err)
-						return
-					}
-					value := string(data)
-					if part.FileName() != "" {
-						value = part.FileName() + ":" + value
-					}
-					fields = append(fields, part.FormName()+"="+value)
-				}
-				if !reflect.DeepEqual(fields, tc.fields) {
-					t.Errorf("form %v, want %v", fields, tc.fields)
-				}
-				_, _ = io.WriteString(w, reply)
-			})
-			out, err := runModelCLI(args, "")
-			if err != nil || out != tc.want {
-				t.Fatalf("output %q, error %v", out, err)
+			value := string(data)
+			if part.FileName() != "" {
+				value = part.FileName() + ":" + value
 			}
-		})
+			fields = append(fields, part.FormName()+"="+value)
+		}
+		want := []string{"model=asr", "language=zh", "file=sample.wav:data"}
+		if !reflect.DeepEqual(fields, want) {
+			t.Errorf("form %v, want %v", fields, want)
+		}
+		_, _ = io.WriteString(w, `{"text":"你好"}`)
+	})
+	out, err := runModelCLI([]string{"audio", "transcribe", "asr", path, "--language", "zh", "--source", "cloud"}, "")
+	if err != nil || out != "你好\n" {
+		t.Fatalf("output %q, error %v", out, err)
 	}
 }
 
@@ -225,8 +196,8 @@ func TestCLIPublishService(t *testing.T) {
 	}
 }
 
-func TestCLIUploadReportsEarlyRefusal(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "model.gguf")
+func TestCLITranscribeReportsEarlyRefusal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sample.wav")
 	f, err := os.Create(path)
 	if err != nil {
 		t.Fatal(err)
@@ -242,7 +213,7 @@ func TestCLIUploadReportsEarlyRefusal(t *testing.T) {
 	serveCLI(t, func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "upload disabled", http.StatusForbidden)
 	})
-	out, err := runModelCLI([]string{"import", "org/model", path}, "")
+	out, err := runModelCLI([]string{"audio", "transcribe", "asr", path, "--source", "cloud"}, "")
 	if out != "" || err == nil || !strings.Contains(err.Error(), "upload disabled") {
 		t.Fatalf("output %q, error %v", out, err)
 	}

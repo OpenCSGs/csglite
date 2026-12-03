@@ -2,68 +2,63 @@ package model
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
-	"sync"
+	"time"
 
 	"github.com/opencsgs/csglite/internal/csghub"
 	"github.com/opencsgs/csglite/internal/ggufpick"
 	"github.com/opencsgs/csglite/internal/modelregistry"
 )
 
-// All Managers addressing the same library directory share the operation lock.
-// This also serializes ordinary pulls with deployment preparation and migration.
-var artifactOperations = struct {
-	sync.Mutex
-	entries map[string]*artifactOperation
-}{entries: map[string]*artifactOperation{}}
-
-type artifactOperation struct {
-	token chan struct{}
-	users int
-}
-
+// LockArtifact serializes operations on the same model across CLI and server
+// processes. The OS releases the lock when its file handle closes.
 func (m *Manager) LockArtifact(ctx context.Context, modelID string) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	source, namespace, name, err := parseStorageModelID(modelID)
 	if err != nil {
 		return nil, err
 	}
-	key, err := filepath.Abs(RegistryModelDir(m.cfg.ModelDir, string(source), namespace, name))
+	if m.cfg.ModelDir == "" {
+		return nil, errors.New("model directory is required")
+	}
+	// Scope locks to the library itself so processes that reach it through
+	// different paths or use separate dataset directories share the same lock.
+	key := strings.ToLower(RegistryModelDir("", string(source), namespace, name))
+	lockDir := filepath.Join(m.cfg.ModelDir, ".csghub-model-locks")
+	if err := os.MkdirAll(lockDir, 0o755); err != nil {
+		return nil, fmt.Errorf("creating model lock directory: %w", err)
+	}
+	// Keep the lock file in place so waiting processes always open the same file.
+	file, err := os.OpenFile(filepath.Join(lockDir, fmt.Sprintf("%x.lock", sha256.Sum256([]byte(key)))), os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("opening lock for model %q: %w", modelID, err)
 	}
-	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-		key = strings.ToLower(key)
-	}
-	artifactOperations.Lock()
-	op := artifactOperations.entries[key]
-	if op == nil {
-		op = &artifactOperation{token: make(chan struct{}, 1)}
-		artifactOperations.entries[key] = op
-	}
-	op.users++
-	artifactOperations.Unlock()
-	releaseRef := func() {
-		artifactOperations.Lock()
-		op.users--
-		if op.users == 0 {
-			delete(artifactOperations.entries, key)
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		locked, err := tryArtifactLock(file)
+		if err != nil {
+			_ = file.Close()
+			return nil, fmt.Errorf("locking model %q: %w", modelID, err)
 		}
-		artifactOperations.Unlock()
+		if locked {
+			return func() { _ = file.Close() }, nil
+		}
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
+		}
 	}
-	select {
-	case op.token <- struct{}{}:
-		var once sync.Once
-		return func() { once.Do(func() { <-op.token; releaseRef() }) }, nil
-	case <-ctx.Done():
-		releaseRef()
-		return nil, ctx.Err()
-	}
+	_ = file.Close()
+	return nil, ctx.Err()
 }
 
 // EnsureFrom reuses a complete installed snapshot before falling back to the
