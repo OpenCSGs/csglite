@@ -82,7 +82,8 @@ it("opens the provider catalog only for a new publish action, not when returning
   expect(container.querySelector("dialog[open]")).not.toBeNull();
 });
 
-it("lets a user correct an inferred vLLM capability before adding it to an embedding service", async () => {
+it("lets a user correct a vLLM capability and add sources without randomUUID", async () => {
+  vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
   let saved: { members: { source: string; model: string; category?: string }[] } | undefined;
   const fetch = vi.mocked(globalThis.fetch);
   const originalFetch = fetch.getMockImplementation()!;
@@ -129,5 +130,10 @@ it("lets a user correct an inferred vLLM capability before adding it to an embed
   const confirmation = Array.from(container.querySelectorAll("label")).find(label => label.textContent?.includes("I have checked that these sources"));
   await act(() => confirmation!.querySelector("input")!.click());
   await clickButton("Save service");
-  await vi.waitFor(() => expect(saved?.members[1]).toMatchObject({ source: "provider:vllm", model: "product-search", category: "embedding" }));
+  await vi.waitFor(() => expect(saved?.members[1]).toMatchObject({
+    id: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
+    source: "provider:vllm",
+    model: "product-search",
+    category: "embedding",
+  }));
 });

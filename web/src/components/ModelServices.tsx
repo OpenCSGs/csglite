@@ -5,7 +5,7 @@ import { createProviderPool, deleteProviderPool, getCluster, getProviderManageTa
 import type { ModelInfo, ProviderPool, ProviderPoolMember, ThirdPartyProvider } from "../api/client";
 import { ApiInfoDialog } from "./ApiInfoDialog";
 import { useRuntimeAPIOrigin } from "../utils/runtimeAPIOrigin";
-import { serviceConfigured, candidateCategory, servicePipelineTag } from "../utils/modelServices";
+import { serviceConfigured, candidateCategory, newServiceMemberID, servicePipelineTag } from "../utils/modelServices";
 import { InferenceTestDialog } from "./InferenceTestDialog";
 
 const inputClass = "w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500";
@@ -120,7 +120,7 @@ export function ModelServices({ providers, catalogRequest, onCatalogOpened, onCh
     const alias = model.model;
     patch({ name: draft.name || model.display_name || model.model, model: draft.model || alias,
       category: draft.members.length ? draft.category : categoryOverride || candidateCategory(model),
-      members: [...draft.members, { id: crypto.randomUUID(), source: memberSource, model: model.model, category: categoryOverride, priority: draft.members.length, weight: 100 }] });
+      members: [...draft.members, { id: newServiceMemberID(), source: memberSource, model: model.model, category: categoryOverride, priority: draft.members.length, weight: 100 }] });
     setConfirmed(false);
   };
   const changed = async () => { await refresh(); await onChanged(); };

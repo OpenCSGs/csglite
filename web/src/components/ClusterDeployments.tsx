@@ -13,6 +13,7 @@ import { deploymentModelKind, deploymentName, deploymentRevision, deploymentTarg
 import type { DeploymentModelKind } from "../deploymentModels";
 import { formatMemory as memorySize } from "../clusterMemory";
 import { automaticDeploymentTarget, deploymentNodeMemory, deploymentQuantOptions, recommendDeploymentQuant } from "../deploymentRecommendation";
+import { newServiceMemberID } from "../utils/modelServices";
 
 const inputClass = "w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-500";
 const buttonClass = "rounded-lg border border-gray-200 px-3 py-2 text-sm hover:bg-gray-50 disabled:opacity-40";
@@ -156,7 +157,7 @@ export function ClusterDeploymentControls({ view, deployments, publications, sta
     setBusy(true); setFormError("");
     try {
       await createProviderPool({ name: serviceID.trim(), model: serviceID.trim(), enabled: true, policy: "fixed", category: modelInstanceCategory(currentPublishing),
-        members: [{ id: crypto.randomUUID(), source: `node:${currentPublishing.node.uuid}`, model: currentPublishing.model.id, priority: 0, weight: 100 }] });
+        members: [{ id: newServiceMemberID(), source: `node:${currentPublishing.node.uuid}`, model: currentPublishing.model.id, priority: 0, weight: 100 }] });
       setPublishing(null); setNotice(t("deployments.published")); await onChanged();
     } catch (e) { setFormError((e as Error).message); }
     finally { setBusy(false); }
