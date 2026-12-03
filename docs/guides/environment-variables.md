@@ -68,6 +68,7 @@ Web UI 和未显式传入 `num_ctx` 的外部 API 请求；环境变量
 | `CSGHUB_LITE_PACKAGE_MIRROR` | 国内为 `tsinghua`，其他地区为 `official` | 普通 Python 包镜像策略。`tsinghua`/`tuna` 使用清华 PyPI；`official`/`global` 使用官方源；`aliyun` 可显式用于普通包。PyTorch 默认始终使用阿里云 PyPI 和对应硬件 wheel。MLX 图像 overlay 和 Qwen3-TTS 的 MLX overlay 默认使用清华 PyPI。显式 `CSGHUB_LITE_TORCH_INDEX_URL` 或 `CSGHUB_LITE_PYPI_INDEX_URL` 会覆盖对应安装。 |
 | `CSGHUB_LITE_TORCH_INDEX_URL` | 阿里云对应硬件 wheel | 完整覆盖 PyTorch pip index URL，同时停用自动配置的 find-links。未设置时 CUDA、ROCm 和 CPU 使用阿里云 wheel。 |
 | `CSGHUB_LITE_PYPI_INDEX_URL` | 按镜像选择 | 完整覆盖普通 Python 包的 pip index URL。 |
+| `CSGHUB_LITE_AI_RUNTIME_DEVICE` | `auto` | 设为 `cpu` 时强制 Diffusers、ASR、TTS 运行时使用 CPU：跳过 GPU 检测、按 CPU 安装 PyTorch，并让 image worker 忽略可用的 GPU。用于 GPU 主机上设备对检测可见但 PyTorch 用不了（驱动缺失、权限、`CUDA_VISIBLE_DEVICES` 为空）时退回 CPU。macOS 忽略该变量。 |
 
 ASR worker 还支持以下高级调优变量：
 

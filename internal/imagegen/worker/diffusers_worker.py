@@ -8,6 +8,7 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 import platform
+import sys
 import tempfile
 import threading
 import time
@@ -49,6 +50,86 @@ def decode_image(value: str) -> Image.Image:
     return image.convert("RGB")
 
 
+# Element size of the safetensors dtypes an image checkpoint can contain. Only
+# floating-point tensors are cast to the pipeline dtype; integer buffers keep
+# their own width. safetensors spells bfloat16 as BF16, which does not share
+# the F prefix.
+SAFETENSORS_DTYPE_BYTES = {
+    "F64": 8,
+    "F32": 4,
+    "F16": 2,
+    "BF16": 2,
+    "I64": 8,
+    "I32": 4,
+    "I16": 2,
+    "I8": 1,
+    "U8": 1,
+    "BOOL": 1,
+}
+
+SAFETENSORS_FLOAT_DTYPES = {"F64", "F32", "F16", "BF16", "F8_E4M3", "F8_E5M2", "F8_E8M0"}
+
+
+def _dtype_bytes(dtype: Any) -> int:
+    if dtype is None:
+        return 4
+    try:
+        return max(1, int(torch.finfo(dtype).bits) // 8)
+    except (TypeError, ValueError):
+        return 4
+
+
+def _safetensors_loaded_bytes(path: Path, target_bytes: int) -> int:
+    header = _safetensors_header(path)
+    if not header:
+        try:
+            return path.stat().st_size
+        except OSError:
+            return 0
+    total = 0
+    for name, meta in header.items():
+        if name == "__metadata__" or not isinstance(meta, dict):
+            continue
+        dtype = str(meta.get("dtype", ""))
+        element = target_bytes if dtype in SAFETENSORS_FLOAT_DTYPES else SAFETENSORS_DTYPE_BYTES.get(dtype, target_bytes)
+        numel = 1
+        for dim in meta.get("shape") or []:
+            numel *= int(dim)
+        total += numel * element
+    return total
+
+
+def component_weight_bytes(model_dir: str, dtype: Any = None) -> Dict[str, int]:
+    """Returns the in-memory weight size per pipeline component so load() can
+    choose a placement that fits the GPU. Components live in top-level
+    directories (transformer/, text_encoder/, vae/); single-file checkpoints
+    fall back to their file stem. Sizes follow the dtype from_pretrained loads,
+    so an fp32 checkpoint cast to bf16 is not counted at twice its real size.
+    Legacy .bin files have no readable header and are counted at file size."""
+    root = Path(model_dir)
+    target_bytes = _dtype_bytes(dtype)
+    sizes: Dict[str, int] = {}
+    legacy: Dict[str, int] = {}
+    for path in root.rglob("*"):
+        if not path.is_file():
+            continue
+        suffix = path.suffix.lower()
+        if suffix not in (".safetensors", ".bin"):
+            continue
+        relative = path.relative_to(root)
+        key = relative.parts[0] if len(relative.parts) > 1 else path.stem
+        try:
+            if suffix == ".safetensors":
+                sizes[key] = sizes.get(key, 0) + _safetensors_loaded_bytes(path, target_bytes)
+            else:
+                legacy[key] = legacy.get(key, 0) + path.stat().st_size
+        except OSError:
+            continue
+    for key, size in legacy.items():
+        sizes.setdefault(key, size)
+    return sizes
+
+
 def is_qwen_image_model(model_dir: str, model_name: str) -> bool:
     model_tokens = f"{model_name} {model_dir}".lower()
     if "qwen-image" in model_tokens or "qwen_image" in model_tokens:
@@ -64,6 +145,11 @@ def is_qwen_image_model(model_dir: str, model_name: str) -> bool:
 
 
 def detect_device(model_dir: str, model_name: str) -> tuple[str, torch.dtype]:
+    if (
+        platform.system() != "Darwin"
+        and os.environ.get("CSGHUB_LITE_AI_RUNTIME_DEVICE", "").strip().lower() == "cpu"
+    ):
+        return "cpu", torch.float32
     if torch.cuda.is_available():
         if is_qwen_image_model(model_dir, model_name) and torch.cuda.is_bf16_supported():
             return "cuda", torch.bfloat16
@@ -344,17 +430,73 @@ class Worker:
         kwargs: Dict[str, Any] = {"torch_dtype": self.dtype, "local_files_only": True}
         self.pipeline = DiffusionPipeline.from_pretrained(self.model_dir, **kwargs)
         if self.device == "cuda":
-            self.pipeline = self.pipeline.to("cuda")
-            if hasattr(self.pipeline, "enable_model_cpu_offload"):
-                self.pipeline.enable_model_cpu_offload()
+            self._place_cuda_pipeline()
         elif self.device == "mps":
             self.pipeline = self.pipeline.to("mps")
+            self._enable_memory_savers()
         else:
+            print(
+                "[diffusers] PyTorch sees no GPU accelerator; image generation will use the CPU",
+                file=sys.stderr,
+                flush=True,
+            )
             self.pipeline = self.pipeline.to("cpu")
-        if hasattr(self.pipeline, "enable_attention_slicing"):
-            self.pipeline.enable_attention_slicing()
+            self._enable_memory_savers()
         if hasattr(self.pipeline, "enable_vae_tiling"):
             self.pipeline.enable_vae_tiling()
+
+    def _place_cuda_pipeline(self) -> None:
+        sizes = component_weight_bytes(self.model_dir, self.dtype)
+        total = sum(sizes.values())
+        largest = max(sizes.values(), default=0)
+        total_memory = torch.cuda.get_device_properties(0).total_memory
+        # A whole pipeline on the GPU needs headroom for activations and the
+        # VAE, or it OOMs during denoising with no fallback. Offload only keeps
+        # the largest component resident, so it can use more of the card.
+        full_budget = int(total_memory * 0.75)
+        offload_budget = int(total_memory * 0.90)
+        if total <= full_budget:
+            try:
+                self.pipeline = self.pipeline.to("cuda")
+                self._enable_memory_savers()
+                self._log_placement("cuda", total, full_budget)
+                return
+            except RuntimeError as exc:
+                if "out of memory" not in str(exc).lower():
+                    raise
+                print(
+                    "[diffusers] CUDA allocation failed despite the weight-size estimate; falling back to model CPU offload",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                torch.cuda.empty_cache()
+        if largest > offload_budget:
+            raise RuntimeError(
+                f"the largest pipeline component needs {largest / 1e9:.1f} GB but this GPU has "
+                f"{offload_budget / 1e9:.1f} GB usable; use a smaller or quantized model, or run this model with source=cloud"
+            )
+        # The pipeline does not fit as a whole but each component does, so keep
+        # components on the CPU and move each one to the GPU only while it runs.
+        self.pipeline = self.pipeline.to("cpu")
+        torch.cuda.empty_cache()
+        try:
+            self.pipeline.enable_model_cpu_offload()
+        except ValueError as exc:
+            raise RuntimeError(f"cannot offload pipeline components for a {offload_budget / 1e9:.1f} GB GPU: {exc}") from exc
+        self._enable_memory_savers()
+        self._log_placement("cpu-offload", total, offload_budget)
+
+    def _enable_memory_savers(self) -> None:
+        if hasattr(self.pipeline, "enable_attention_slicing"):
+            self.pipeline.enable_attention_slicing()
+
+    def _log_placement(self, strategy: str, total: int, budget: int) -> None:
+        print(
+            f"[diffusers] device={self.device} dtype={self.dtype} weights={total / 1e9:.1f}GB "
+            f"usable_vram={budget / 1e9:.1f}GB strategy={strategy}",
+            file=sys.stderr,
+            flush=True,
+        )
 
     def _load_mlx_qwen21(self) -> None:
         if platform.system() != "Darwin" or platform.machine() != "arm64":

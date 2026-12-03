@@ -18418,6 +18418,26 @@
             "type": "string",
             "description": "PyTorch download index URL with any embedded credentials redacted. Empty when the official index is used."
           },
+          "torch_version": {
+            "type": "string",
+            "description": "Installed PyTorch version, probed from the runtime venv when a GPU runtime is expected."
+          },
+          "torch_cuda_version": {
+            "type": "string",
+            "description": "CUDA toolkit version the installed PyTorch was built against."
+          },
+          "torch_hip_version": {
+            "type": "string",
+            "description": "HIP version the installed PyTorch was built against on ROCm."
+          },
+          "torch_cuda_available": {
+            "type": "boolean",
+            "description": "Whether the installed PyTorch can see the GPU accelerator. A GPU host with a CPU-only wheel reports false and the runtime is not ready."
+          },
+          "torch_device": {
+            "type": "string",
+            "description": "Name of the first accelerator visible to PyTorch."
+          },
           "missing_packages": {
             "type": "array",
             "items": {
