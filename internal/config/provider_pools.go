@@ -37,6 +37,7 @@ type ProviderPoolMember struct {
 	Disabled      bool   `json:"disabled,omitempty"`
 	Source        string `json:"source"`
 	Model         string `json:"model"`
+	Category      string `json:"category,omitempty"`
 	Priority      int    `json:"priority,omitempty"`
 	Weight        int    `json:"weight,omitempty"`
 	RequestsPM    int    `json:"requests_per_minute,omitempty"`
@@ -185,6 +186,7 @@ func normalizeProviderPoolMembers(members []ProviderPoolMember) []ProviderPoolMe
 		member.ID = strings.TrimSpace(member.ID)
 		member.Source = strings.TrimSpace(member.Source)
 		member.Model = strings.TrimSpace(member.Model)
+		member.Category = strings.TrimSpace(member.Category)
 		if member.ID == "" || member.Source == "" || member.Model == "" {
 			continue
 		}

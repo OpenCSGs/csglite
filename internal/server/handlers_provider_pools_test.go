@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -78,6 +79,66 @@ func TestProviderPoolCRUD(t *testing.T) {
 	}
 	if pools := config.GetProviderPools(); len(pools) != 0 {
 		t.Fatalf("pools after delete = %#v", pools)
+	}
+}
+
+func TestProviderPoolManualCapabilityRoutesVLLMAliasToEmbeddings(t *testing.T) {
+	s := newTestServer(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"product-search","root":"example/bge-large","max_model_len":512}]}`))
+		case "/v1/embeddings":
+			var body api.OpenAIEmbeddingsRequest
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Model != "product-search" {
+				t.Errorf("upstream embedding request %+v, error %v", body, err)
+			}
+			_, _ = w.Write([]byte(`{"object":"list","model":"product-search","data":[{"object":"embedding","index":0,"embedding":[0.1,0.2]}]}`))
+		default:
+			t.Errorf("unexpected upstream path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer upstream.Close()
+	if err := config.SaveProviders([]config.ThirdPartyProvider{{
+		ID: "vllm", Name: "Mock vLLM", BaseURL: upstream.URL + "/v1", Enabled: true,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	catalog := httptest.NewRecorder()
+	s.handleProviderTagsManageList(catalog, httptest.NewRequest(http.MethodGet, "/api/tags/manage?provider=vllm", nil))
+	var models api.TagsResponse
+	if err := json.Unmarshal(catalog.Body.Bytes(), &models); err != nil || catalog.Code != http.StatusOK ||
+		len(models.Models) != 1 || models.Models[0].PipelineTag != "text-generation" {
+		t.Fatalf("catalog returned %d %s, error %v", catalog.Code, catalog.Body, err)
+	}
+	if err := config.AddProviderModelSelection("vllm", config.ProviderModelSelection{Model: "product-search", PipelineTag: models.Models[0].PipelineTag}); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"name":"Search","model":"search","category":"chat","members":[{"id":"source","source":"provider:vllm","model":"product-search","category":"embedding"}]}`
+	created := httptest.NewRecorder()
+	s.handleProviderPoolCreate(created, httptest.NewRequest(http.MethodPost, "/api/provider-pools", strings.NewReader(body)))
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create returned %d %s", created.Code, created.Body)
+	}
+	config.ResetProviderPools()
+	pools := config.GetProviderPools()
+	if len(pools) != 1 || len(pools[0].Members) != 1 || pools[0].Members[0].Category != "embedding" {
+		t.Fatalf("manual capability not retained after reload: %+v", pools)
+	}
+	details := s.providerPoolView(pools[0])
+	if details.Category != "embedding" || !slices.Equal(details.InferenceProtocols, []string{"embeddings"}) {
+		t.Fatalf("unexpected routing capability: %+v", details)
+	}
+	_, key, err := s.apiKeys.Create("embedding-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := gatewayRequest(s.routes(), http.MethodPost, "/ai-gateway/v1/embeddings", `{"model":"search","input":"test"}`, key)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"embedding":[0.1,0.2]`) {
+		t.Fatalf("embedding endpoint returned %d %s", response.Code, response.Body)
 	}
 }
 

@@ -1591,6 +1591,7 @@ type ProviderPoolMember struct {
 	Disabled      bool   `json:"disabled,omitempty"`
 	Source        string `json:"source"`
 	Model         string `json:"model"`
+	Category      string `json:"category,omitempty"`
 	Priority      int    `json:"priority,omitempty"`
 	Weight        int    `json:"weight,omitempty"`
 	RequestsPM    int    `json:"requests_per_minute,omitempty"`
