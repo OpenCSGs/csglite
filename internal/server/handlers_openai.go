@@ -44,7 +44,9 @@ func (s *Server) handleOpenAIChatCompletions(w http.ResponseWriter, r *http.Requ
 	if req.TopP != nil {
 		opts.TopP = *req.TopP
 	}
-	if req.MaxTokens != nil {
+	if req.MaxCompletionTokens != nil {
+		opts.MaxTokens = *req.MaxCompletionTokens
+	} else if req.MaxTokens != nil {
 		opts.MaxTokens = *req.MaxTokens
 	}
 	if req.NumCtx != nil && *req.NumCtx > 0 {

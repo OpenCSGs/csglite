@@ -1307,6 +1307,10 @@ type OpenAIChatRequest struct {
 	TopLogprobs        *int                   `json:"top_logprobs,omitempty"`
 	LogitBias          map[string]float64     `json:"logit_bias,omitempty"`
 	ResponseFormat     map[string]interface{} `json:"response_format,omitempty"`
+
+	// MaxCompletionTokens is the current OpenAI name for MaxTokens; it takes
+	// precedence when both are set.
+	MaxCompletionTokens *int `json:"max_completion_tokens,omitempty"`
 }
 
 type OpenAIEmbeddingsRequest struct {

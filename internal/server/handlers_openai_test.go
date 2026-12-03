@@ -1688,3 +1688,64 @@ func TestHandleOpenAIChatCompletionsProxyStreamRecordsOnMidStreamError(t *testin
 		t.Fatalf("output tokens = 0, want >0 (should estimate from partial stream content)")
 	}
 }
+
+func TestHandleOpenAIChatCompletionsForwardsMaxCompletionTokens(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		body string
+		want int
+	}{
+		{
+			name: "max_completion_tokens",
+			body: `{"model":"test/model","messages":[{"role":"user","content":"hi"}],"max_completion_tokens":42,"stream":false}`,
+			want: 42,
+		},
+		{
+			name: "max_completion_tokens wins over max_tokens",
+			body: `{"model":"test/model","messages":[{"role":"user","content":"hi"}],"max_tokens":7,"max_completion_tokens":42,"stream":false}`,
+			want: 42,
+		},
+		{
+			name: "max_tokens only",
+			body: `{"model":"test/model","messages":[{"role":"user","content":"hi"}],"max_tokens":7,"stream":false}`,
+			want: 7,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			engine := &fakeChatCompletionEngine{
+				resp: api.OpenAIChatResponse{
+					ID:     "chatcmpl-test",
+					Object: "chat.completion",
+					Model:  "test/model",
+					Choices: []api.OpenAIChoice{{
+						Message: &api.Message{Role: "assistant", Content: "ok"},
+					}},
+				},
+			}
+			cfg := &config.Config{ModelDir: t.TempDir()}
+			if err := model.SaveManifest(cfg.ModelDir, &model.LocalModel{
+				Namespace:    "test",
+				Name:         "model",
+				Format:       model.FormatGGUF,
+				Size:         1,
+				Files:        []string{"model.gguf"},
+				DownloadedAt: time.Now(),
+			}); err != nil {
+				t.Fatalf("save model manifest: %v", err)
+			}
+			s := newTestServerWithConfig(t, cfg)
+			s.engines["test/model"] = &managedEngine{engine: engine, numCtx: 16384, numParallel: 4}
+
+			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(tt.body))
+			w := httptest.NewRecorder()
+			s.handleOpenAIChatCompletions(w, req)
+
+			if w.Code != http.StatusOK {
+				t.Fatalf("unexpected status code: %d body=%s", w.Code, w.Body.String())
+			}
+			if got := engine.lastReq["max_tokens"]; got != tt.want {
+				t.Fatalf("forwarded max_tokens = %#v, want %v", got, tt.want)
+			}
+		})
+	}
+}
