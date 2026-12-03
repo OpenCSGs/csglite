@@ -13207,6 +13207,11 @@
             "type": "string",
             "description": "Concrete model ID for this member. May equal the public service model ID or a model ID from another source. Source plus model identifies the binding."
           },
+          "category": {
+            "type": "string",
+            "enum": ["chat", "embedding", "image"],
+            "description": "Optional capability chosen for this third-party source within the service. Omit it to use automatic classification."
+          },
           "priority": {
             "type": "integer",
             "minimum": 0
