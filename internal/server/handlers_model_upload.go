@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/opencsgs/csglite/internal/config"
 	"github.com/opencsgs/csglite/internal/model"
 	"github.com/opencsgs/csglite/pkg/api"
 )
@@ -187,12 +188,22 @@ func (s *Server) handleModelUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, api.ModelUploadResponse{
+	writeJSON(w, http.StatusOK, s.modelUploadResponse(lm))
+}
+
+// LocalModelImportResponse builds the CLI result from installed files and
+// local configuration without starting an HTTP server or an inference runtime.
+func LocalModelImportResponse(cfg *config.Config, manager *model.Manager, lm *model.LocalModel) api.ModelUploadResponse {
+	return (&Server{cfg: cfg, manager: manager}).modelUploadResponse(lm)
+}
+
+func (s *Server) modelUploadResponse(lm *model.LocalModel) api.ModelUploadResponse {
+	return api.ModelUploadResponse{
 		Status:  "success",
 		Model:   lm.FullName(),
 		Details: s.localModelInfo(lm),
 		Files:   s.modelFileEntries(lm),
-	})
+	}
 }
 
 func (s *Server) modelFileEntries(lm *model.LocalModel) []api.ModelFileEntry {

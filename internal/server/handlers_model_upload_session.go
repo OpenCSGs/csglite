@@ -401,12 +401,7 @@ func (s *Server) handleModelUploadComplete(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	log.Printf("MODEL UPLOAD %s: complete import done model=%s elapsed=%s", uploadID, lm.FullName(), time.Since(start).Round(time.Millisecond))
-	writeJSON(w, http.StatusOK, api.ModelUploadResponse{
-		Status:  "success",
-		Model:   lm.FullName(),
-		Details: s.localModelInfo(lm),
-		Files:   s.modelFileEntries(lm),
-	})
+	writeJSON(w, http.StatusOK, s.modelUploadResponse(lm))
 }
 
 func (s *Server) handleModelUploadCancel(w http.ResponseWriter, r *http.Request) {

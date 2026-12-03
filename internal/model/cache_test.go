@@ -178,7 +178,8 @@ func TestAdoptPartialAndArtifactLockCancellation(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 	defer cancel()
-	if _, err := NewManager(mgr.cfg).LockArtifact(ctx, "huggingface/acme/demo"); !errors.Is(err, context.DeadlineExceeded) {
+	peer := NewManager(&config.Config{ModelDir: mgr.cfg.ModelDir, DatasetDir: filepath.Join(t.TempDir(), "datasets")})
+	if _, err := peer.LockArtifact(ctx, "huggingface/acme/demo"); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal("waiting artifact operation ignored cancellation", err)
 	}
 	unlock()

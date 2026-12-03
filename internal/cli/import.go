@@ -3,13 +3,16 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
-	"io/fs"
-	"mime/multipart"
 	"os"
+	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
+	"syscall"
 
+	"github.com/opencsgs/csglite/ee/cluster"
+	"github.com/opencsgs/csglite/internal/config"
+	"github.com/opencsgs/csglite/internal/model"
+	"github.com/opencsgs/csglite/internal/server"
 	"github.com/spf13/cobra"
 )
 
@@ -18,6 +21,7 @@ func newImportCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "import MODEL PATH",
 		Short:   "Import a model directory, archive, or single weights file",
+		Long:    "Copy a model into the configured local model library. MODEL uses the namespace/name format, and the service can be stopped.",
 		Example: "  csghub-lite import local/my-model ./my-model",
 		Args:    cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -30,62 +34,46 @@ func newImportCmd() *cobra.Command {
 			path := filepath.Clean(args[1])
 			info, err := os.Lstat(path)
 			if err != nil {
-				return err
+				return fmt.Errorf("reading model source: %w", err)
 			}
-			mode := "files"
+			kind := model.ImportSourceFile
 			switch {
 			case info.IsDir():
-				mode = "directory"
+				kind = model.ImportSourceDirectory
 			case !info.Mode().IsRegular():
 				return fmt.Errorf("expected a regular file or directory: %s", path)
 			case isModelArchive(path):
-				mode = "archive"
+				kind = model.ImportSourceArchive
 			}
-			resp, err := postMultipart(cmd, "/api/models/upload", func(form *multipart.Writer) error {
-				if err := form.WriteField("model", args[0]); err != nil {
-					return err
-				}
-				if err := form.WriteField("mode", mode); err != nil {
-					return err
-				}
-				if err := form.WriteField("overwrite", strconv.FormatBool(overwrite)); err != nil {
-					return err
-				}
-				if mode != "directory" {
-					return writeFormFile(form, "files", path)
-				}
-				return filepath.WalkDir(path, func(current string, d fs.DirEntry, err error) error {
+			cfg, err := config.Load()
+			if err != nil {
+				return fmt.Errorf("loading config: %w", err)
+			}
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			manager := model.NewManager(cfg)
+			lm, err := manager.ImportContext(ctx, model.ImportOptions{
+				ModelID:   args[0],
+				Source:    path,
+				Kind:      kind,
+				Overwrite: overwrite,
+				BeforeInstall: func(modelID string) error {
+					deployments, err := cluster.ReadLocalDeployments(filepath.Join(cfg.StorageDir(), "cluster"))
 					if err != nil {
-						return err
+						return fmt.Errorf("checking managed deployments: %w", err)
 					}
-					if d.IsDir() {
-						if current != path && d.Name() == ".git" {
-							return filepath.SkipDir
+					for _, d := range deployments {
+						if d.ArtifactSource == "opencsg" && d.Repository == modelID && d.Status.Phase != "deleted" && d.Desired != "deleted" {
+							return fmt.Errorf("model is used by managed deployment %s", d.Name)
 						}
-						return nil
 					}
-					if !d.Type().IsRegular() {
-						return fmt.Errorf("unsupported file type: %s", current)
-					}
-					relative, err := filepath.Rel(path, current)
-					if err != nil {
-						return err
-					}
-					if err := form.WriteField("paths", filepath.ToSlash(relative)); err != nil {
-						return err
-					}
-					return writeFormFile(form, "files", current)
-				})
+					return nil
+				},
 			})
 			if err != nil {
-				return err
+				return fmt.Errorf("importing model: %w", err)
 			}
-			defer resp.Body.Close()
-			var result json.RawMessage
-			if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-				return fmt.Errorf("decoding model import response: %w", err)
-			}
-			return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(server.LocalModelImportResponse(cfg, manager, lm))
 		},
 	}
 	cmd.Flags().BoolVar(&overwrite, "overwrite", false, "replace an existing model of this ID")

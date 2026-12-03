@@ -11,7 +11,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// Stream large weights or audio recordings one file at a time. A rejected
+// Stream audio recordings one file at a time. A rejected
 // request also unblocks the producer when the server stops consuming the form.
 func postMultipart(cmd *cobra.Command, path string, write func(*multipart.Writer) error) (*http.Response, error) {
 	reader, writer := io.Pipe()
