@@ -906,11 +906,15 @@ func anthropicRequestToProxyBody(req api.AnthropicMessageRequest, opts inference
 	}
 
 	body := map[string]interface{}{
-		"model":       req.Model,
-		"messages":    messages,
-		"temperature": opts.Temperature,
-		"top_p":       opts.TopP,
-		"stream":      stream,
+		"model":    req.Model,
+		"messages": messages,
+		"stream":   stream,
+	}
+	if req.Temperature != nil {
+		body["temperature"] = *req.Temperature
+	}
+	if req.TopP != nil {
+		body["top_p"] = *req.TopP
 	}
 	if stream {
 		body["stream_options"] = map[string]interface{}{"include_usage": true}
