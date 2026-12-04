@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"sort"
 	"strconv"
@@ -148,11 +149,23 @@ func providerPoolRequestAffinityKey(r *http.Request) string {
 	if r.Body == nil || r.Method != http.MethodPost {
 		return ""
 	}
+	if contentType := r.Header.Get("Content-Type"); contentType != "" {
+		mediaType, _, err := mime.ParseMediaType(contentType)
+		if err != nil || (mediaType != "application/json" && !strings.HasSuffix(mediaType, "+json")) {
+			// Uploads have no conversation to inspect. Only explicit affinity headers apply.
+			return ""
+		}
+	}
 	body, err := io.ReadAll(r.Body)
+	var reader io.Reader = bytes.NewReader(body)
+	if err != nil {
+		// Replay the read failure so the route can report it with its own status.
+		reader = io.MultiReader(reader, errorReader{err})
+	}
+	r.Body = requestBodyReadCloser{Reader: reader, Closer: r.Body}
 	if err != nil {
 		return ""
 	}
-	r.Body = io.NopCloser(bytes.NewReader(body))
 	var payload struct {
 		Model        string            `json:"model"`
 		Messages     []json.RawMessage `json:"messages"`

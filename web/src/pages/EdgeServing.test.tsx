@@ -82,3 +82,37 @@ it.each([
     vi.unstubAllGlobals();
   }
 });
+
+it("shows the billing unit for each shared model", async () => {
+  setLocale("en");
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url === "/api/edge") {
+      return Response.json({ signed_in: true, enabled: true, state: "connected", models: [] });
+    }
+    if (url.startsWith("/api/edge/applications")) {
+      return Response.json({ data: [
+        { id: 1, status: "pending", public_model_id: "org/chat", local_model_id: "org/chat", prompt_price: 10, completion_price: 20 },
+        { id: 2, status: "pending", public_model_id: "org/image", local_model_id: "org/image", inference_protocols: ["images/generations"], media_price: 30 },
+      ] });
+    }
+    return Response.json({ data: [] });
+  }));
+  const container = document.createElement("div");
+  document.body.append(container);
+  try {
+    await act(() => render(<EdgeServing />, container));
+    await vi.waitFor(() => {
+      const headers = [...container.querySelectorAll("thead th")].map((cell) => cell.textContent);
+      expect(headers).toContain("Price");
+      const [chat, image] = container.querySelectorAll("tbody tr");
+      expect(chat?.textContent).toContain("Input ¥0.10 per M tokens");
+      expect(chat?.textContent).toContain("Output ¥0.20 per M tokens");
+      expect(image?.textContent).toContain("Media ¥0.30 per result");
+      expect(image?.textContent).not.toContain("tokens");
+    });
+  } finally {
+    await act(() => render(null, container));
+    container.remove();
+    vi.unstubAllGlobals();
+  }
+});

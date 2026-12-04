@@ -58,6 +58,8 @@ func (h edgeHost) readyRealtimeHelper(id, protocol string) string {
 	return info.ID
 }
 
+// The gateway replaces the public model name in ?model= with the approved
+// application's local storage ID before opening the tunnel WebSocket.
 func (h edgeHost) handleRealtime(w http.ResponseWriter, r *http.Request) {
 	modelID := r.URL.Query().Get("model")
 	transcription := r.URL.Path == "/v1/realtime/transcription"

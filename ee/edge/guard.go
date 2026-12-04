@@ -12,7 +12,6 @@ import (
 // gateway still cannot reach management, apps, files or the shell.
 var servedPaths = map[string]string{
 	"/v1/chat/completions":       http.MethodPost,
-	"/v1/completions":            http.MethodPost,
 	"/v1/messages":               http.MethodPost,
 	"/v1/messages/count_tokens":  http.MethodPost,
 	"/v1/responses":              http.MethodPost,
@@ -28,7 +27,7 @@ var servedPaths = map[string]string{
 
 // SupportsProtocol reports which published POST protocols can cross the tunnel.
 func SupportsProtocol(protocol string) bool {
-	return protocol != "completions" && servedPaths["/v1/"+protocol] == http.MethodPost
+	return servedPaths["/v1/"+protocol] == http.MethodPost
 }
 
 // maxRequestBody bounds one remote request.

@@ -73,8 +73,9 @@ func (s *Server) stopEdge() {
 type edgeHost struct{ s *Server }
 
 // InferenceHandler serves requests arriving from the gateway. The gateway
-// sends the model ID stored on the approved application. That ID pins the
-// route, independent of any source field or headers from the caller.
+// replaces the caller's model with the approved application's stored ID in
+// the POST body or, for WebSocket upgrades, in the model query parameter.
+// That ID pins the route, independent of any caller-supplied source.
 func (h edgeHost) InferenceHandler() http.Handler {
 	s := h.s
 	mux := http.NewServeMux()
@@ -105,6 +106,11 @@ func (h edgeHost) withModelRoute(next http.HandlerFunc) http.HandlerFunc {
 		// The tunnel guard bounds the body before the inference handler runs.
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				writeOpenAIError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "edge request body is too large")
+				return
+			}
 			writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "unable to read edge request")
 			return
 		}
@@ -419,6 +425,10 @@ func (s *Server) handleEdgeSubmit(w http.ResponseWriter, r *http.Request, m *edg
 	var req edge.SubmitRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if req.MediaPrice < 0 {
+		writeError(w, http.StatusBadRequest, "media_price must be non-negative")
 		return
 	}
 	if !edge.IsRoutedModelID(req.LocalModelID) {

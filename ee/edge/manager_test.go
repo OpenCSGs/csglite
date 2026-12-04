@@ -236,7 +236,7 @@ func TestManagerServesThroughTunnel(t *testing.T) {
 		t.Fatalf("node saw %+v", seen)
 	}
 
-	for _, path := range []string{"/api/ps", "/api/apps/shell", "/v1/models"} {
+	for _, path := range []string{"/api/ps", "/api/apps/shell", "/v1/models", "/v1/completions"} {
 		resp = sess.do(t, http.MethodPost, path, nil)
 		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusNotFound {

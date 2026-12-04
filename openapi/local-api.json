@@ -7952,6 +7952,16 @@
               }
             }
           },
+          "400": {
+            "description": "The request body is invalid or the media price is negative.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "403": {
             "description": "This edition's model contribution limit is reached (see `model_limit` on GET /api/edge).",
             "content": {

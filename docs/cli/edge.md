@@ -24,7 +24,7 @@ csghub-lite edge statements
 csghub-lite edge apply MODEL_ID --name Qwen-Image --prompt-price 0 --completion-price 0 --media-price 10 --max-concurrency 4
 ```
 
-实时语音对话使用获批的本地聊天模型，以及节点配置的默认本地 ASR 和 TTS 模型。实时会话同时受 CSGHub 内容审核策略约束。
+实时语音对话使用获批的本地聊天模型，以及节点配置的默认本地 ASR 和 TTS 模型。实时会话同时受 CSGHub 内容审核策略约束。网关在转发 `/v1/realtime` 或 `/v1/realtime/transcription` 的 WebSocket 握手时，须将查询参数 `model` 替换为获批申请中保存的完整本地模型 ID。
 
 `edge apply` 也支持 `--token`、`--server-url` 和 `--ai-gateway-url`，可在提交申请时设置本机使用的账号与平台地址。从局域网 endpoint 一步创建并共享模型，或按网关服务名提交申请，见[网关模型服务](gateway.md)。
 

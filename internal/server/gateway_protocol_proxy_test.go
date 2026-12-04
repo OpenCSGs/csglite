@@ -38,14 +38,9 @@ func (*gatewaySpeechEngine) Info(context.Context) (*api.SpeechVoicesResponse, er
 func (*gatewaySpeechEngine) Close() error      { return nil }
 func (*gatewaySpeechEngine) ModelName() string { return "org/speech" }
 
-func TestGatewayAuxiliaryProtocolsUsePublishedServices(t *testing.T) {
+func newLocalAuxiliaryProtocolTestServer(t *testing.T) *Server {
+	t.Helper()
 	s := newNativeDecisionTestServer(t)
-	config.ResetProviderPools()
-	t.Cleanup(config.ResetProviderPools)
-	_, key, err := s.apiKeys.Create("protocol-tests")
-	if err != nil {
-		t.Fatal(err)
-	}
 	s.engines["org/laya"] = &managedEngine{engine: &fakeSystemOneEngine{}, numCtx: 8192, numParallel: 1}
 	for name, tag := range map[string]string{"image": "text-to-image", "edit": "image-to-image", "asr": "automatic-speech-recognition", "speech": "text-to-speech", "embedding": "feature-extraction"} {
 		lm := &model.LocalModel{Namespace: "org", Name: name, Format: model.FormatSafeTensors, Files: []string{"weights.bin"}, Size: 4, PipelineTag: tag, DownloadedAt: time.Now()}
@@ -63,6 +58,17 @@ func TestGatewayAuxiliaryProtocolsUsePublishedServices(t *testing.T) {
 	s.engines[engineCacheKey("org/embedding", engineModeEmbed)] = &managedEngine{engine: &fakeEmbeddingsEngine{resp: api.OpenAIEmbeddingsResponse{
 		Object: "list", Model: "org/embedding", Data: []api.OpenAIEmbeddingObject{{Object: "embedding", Embedding: []float64{0.1, 0.2}, Index: 0}}, Usage: api.OpenAIUsage{PromptTokens: 2, TotalTokens: 2},
 	}}, numCtx: 4096, numParallel: 1}
+	return s
+}
+
+func TestGatewayAuxiliaryProtocolsUsePublishedServices(t *testing.T) {
+	s := newLocalAuxiliaryProtocolTestServer(t)
+	config.ResetProviderPools()
+	t.Cleanup(config.ResetProviderPools)
+	_, key, err := s.apiKeys.Create("protocol-tests")
+	if err != nil {
+		t.Fatal(err)
+	}
 	var pools []config.ProviderPool
 	for id, category := range map[string]string{"laya": "chat", "image": "image", "edit": "image", "asr": "asr", "speech": "tts", "embedding": "embedding"} {
 		pools = append(pools, config.ProviderPool{ID: id, Name: id, Model: "service-" + id, Category: category, Enabled: true, Policy: "fixed", Members: []config.ProviderPoolMember{{ID: "member", Source: "local", Model: "org/" + id}}})

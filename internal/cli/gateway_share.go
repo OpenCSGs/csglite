@@ -161,7 +161,7 @@ func gatewayServiceForShare(cmd *cobra.Command, service string, upstream *api.Th
 		return pool, fmt.Errorf("endpoint %q returned an empty model ID", upstream.Name)
 	}
 	req := api.ProviderPoolCreateRequest{
-		Name: service, Model: service, Category: "chat", Policy: "fixed",
+		Name: service, Model: service, Policy: "fixed",
 		Members: []api.ProviderPoolMember{{ID: uuid.NewString(), Source: "provider:" + id, Model: selected.Model, Weight: 100}},
 	}
 	err = requestLocalJSON(cmd, http.MethodPost, servicesPath, req, &pool)
