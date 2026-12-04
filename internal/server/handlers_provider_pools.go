@@ -175,6 +175,16 @@ func (s *Server) validateProviderPool(_ *http.Request, pool config.ProviderPool,
 		}
 		memberIDs[member.ID] = struct{}{}
 		source := strings.TrimSpace(member.Source)
+		if member.Category != "" {
+			if providerIDFromSource(source) == "" {
+				return errProviderPool("source capability can only be set for third-party providers")
+			}
+			switch member.Category {
+			case "chat", "embedding", "image":
+			default:
+				return errProviderPool("third-party source capability must be chat, embedding or image")
+			}
+		}
 		key := source + "\x00" + member.Model
 		if memberModels[key] {
 			return errProviderPool("duplicate source and model in service")
@@ -245,6 +255,7 @@ func providerPoolMembersFromAPI(members []api.ProviderPoolMember) []config.Provi
 		out[i].ID = strings.TrimSpace(out[i].ID)
 		out[i].Source = strings.TrimSpace(out[i].Source)
 		out[i].Model = strings.TrimSpace(out[i].Model)
+		out[i].Category = strings.TrimSpace(out[i].Category)
 		if out[i].Weight < 1 {
 			out[i].Weight = 100
 		}

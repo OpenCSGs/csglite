@@ -5,13 +5,14 @@ import { createProviderPool, deleteProviderPool, getCluster, getProviderManageTa
 import type { ModelInfo, ProviderPool, ProviderPoolMember, ThirdPartyProvider } from "../api/client";
 import { ApiInfoDialog } from "./ApiInfoDialog";
 import { useRuntimeAPIOrigin } from "../utils/runtimeAPIOrigin";
-import { serviceConfigured, candidateCategory, servicePipelineTag } from "../utils/modelServices";
+import { serviceConfigured, candidateCategory, newServiceMemberID, servicePipelineTag } from "../utils/modelServices";
 import { InferenceTestDialog } from "./InferenceTestDialog";
 
 const inputClass = "w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500";
 const buttonClass = "rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50";
 const primaryClass = "rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50";
 const policies = ["fixed", "failover", "weighted", "priority_weight"];
+const providerCapabilities = ["chat", "embedding", "image"] as const;
 const blankService = (): ProviderPool => ({ id: "", name: "", model: "", enabled: true, policy: "failover", category: "chat", members: [] });
 
 export function ModelServices({ providers, catalogRequest, onCatalogOpened, onChanged }: {
@@ -35,6 +36,7 @@ export function ModelServices({ providers, catalogRequest, onCatalogOpened, onCh
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [catalogError, setCatalogError] = useState("");
   const [catalogVersion, setCatalogVersion] = useState(0);
+  const [sourceCapabilities, setSourceCapabilities] = useState<Record<string, ProviderPoolMember["category"]>>({});
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState("");
   const [confirmed, setConfirmed] = useState(false);
@@ -78,7 +80,7 @@ export function ModelServices({ providers, catalogRequest, onCatalogOpened, onCh
   }, []);
   useEffect(() => {
     if (!catalogRequest.serial) return;
-    setDraft(blankService()); setSource(catalogRequest.source); setConfirmed(false); setFormError("");
+    setDraft(blankService()); setSource(catalogRequest.source); setSourceCapabilities({}); setConfirmed(false); setFormError("");
     // Consume the navigation request so remounting this page cannot replay it.
     onCatalogOpened();
   }, [catalogRequest.serial]);
@@ -108,17 +110,17 @@ export function ModelServices({ providers, catalogRequest, onCatalogOpened, onCh
     if (value === "cloud" || value.startsWith("provider:")) return t("services.sourceProviderUnknown");
     return t("services.sourceUnknown");
   };
-  const edit = (pool = blankService()) => { setDraft({ ...pool, members: pool.members.map(m => ({ ...m })) }); setFormError(""); setConfirmed(pool.members.length > 1); setCatalogSearch(""); };
+  const edit = (pool = blankService()) => { setDraft({ ...pool, members: pool.members.map(m => ({ ...m })) }); setFormError(""); setConfirmed(pool.members.length > 1); setCatalogSearch(""); setSourceCapabilities({}); };
   const patch = (value: Partial<ProviderPool>) => setDraft(current => current && ({ ...current, ...value }));
   const patchMember = (index: number, value: Partial<ProviderPoolMember>) => { if (draft) patch({ members: draft.members.map((m, i) => i === index ? { ...m, ...value } : m) }); };
-  const add = (model: ModelInfo) => {
+  const add = (model: ModelInfo, categoryOverride?: ProviderPoolMember["category"]) => {
     if (!draft) return;
     const memberSource = source === "cluster" ? model.source || "cluster" : source;
     if (draft.members.some(m => m.source === memberSource && m.model === model.model)) return;
     const alias = model.model;
     patch({ name: draft.name || model.display_name || model.model, model: draft.model || alias,
-      category: draft.members.length ? draft.category : candidateCategory(model),
-      members: [...draft.members, { id: crypto.randomUUID(), source: memberSource, model: model.model, priority: draft.members.length, weight: 100 }] });
+      category: draft.members.length ? draft.category : categoryOverride || candidateCategory(model),
+      members: [...draft.members, { id: newServiceMemberID(), source: memberSource, model: model.model, category: categoryOverride, priority: draft.members.length, weight: 100 }] });
     setConfirmed(false);
   };
   const changed = async () => { await refresh(); await onChanged(); };
@@ -176,10 +178,55 @@ export function ModelServices({ providers, catalogRequest, onCatalogOpened, onCh
             {catalogError && <p class="mt-3 text-sm text-red-600">{catalogError}</p>}
             <div class="mt-3 max-h-60 overflow-y-auto">{catalogLoading ? <p class="py-5 text-center text-xs text-gray-400">{t("services.loading")}</p> : !catalog.length ? <p class="py-5 text-center text-xs text-gray-400">{t("services.noCandidates")}</p> : catalog.filter(m => `${m.model} ${m.display_name || ""}`.toLowerCase().includes(catalogSearch.toLowerCase())).map(model => {
               const candidateSource = source === "cluster" ? model.source || "cluster" : source;
-              const added = draft.members.some(m => m.source === candidateSource && m.model === model.model);
+              const key = `${candidateSource}:${model.model}`;
+              const member = draft.members.find(m => m.source === candidateSource && m.model === model.model);
+              const detectedCategory = candidateCategory(model);
+              const override = member ? member.category : sourceCapabilities[key];
+              const category = override || detectedCategory;
               const bound = services.filter(p => p.members.some(m => m.source === candidateSource && m.model === model.model));
-              const incompatible = candidateCategory(model) === "unsupported" || (draft.members.length > 0 && candidateCategory(model) !== (draft.category || "chat"));
-              return <div key={`${candidateSource}:${model.model}`} class="flex items-center justify-between gap-3 border-b border-indigo-100 py-3 last:border-0"><div class="min-w-0"><p class="break-all text-sm text-gray-700">{model.display_name || model.model}</p><p class="break-all font-mono text-xs text-gray-400">{model.model}</p>{bound.length > 0 && <p class="mt-1 text-xs text-indigo-500">{t("services.publishedIn", bound.map(p => p.name).join(", "))}</p>}</div><button class={buttonClass} disabled={added || incompatible} onClick={() => add(model)}>{t(added ? "services.added" : incompatible ? "services.incompatible" : "services.add")}</button></div>;
+              const incompatible = category === "unsupported" || (draft.members.length > 0 && category !== (draft.category || "chat"));
+              const capabilityLabel = t("services.sourceCapability", model.display_name || model.model);
+              return (
+                <div key={key} class="flex flex-wrap items-center justify-between gap-3 border-b border-indigo-100 py-3 last:border-0">
+                  <div class="min-w-0">
+                    <p class="break-all text-sm text-gray-700">{model.display_name || model.model}</p>
+                    <p class="break-all font-mono text-xs text-gray-400">{model.model}</p>
+                    {bound.length > 0 && <p class="mt-1 text-xs text-indigo-500">{t("services.publishedIn", bound.map(p => p.name).join(", "))}</p>}
+                  </div>
+                  <div class="flex flex-wrap items-center gap-2">
+                    {candidateSource.startsWith("provider:") && (
+                      <select
+                        aria-label={capabilityLabel}
+                        title={capabilityLabel}
+                        class="rounded-lg border border-gray-200 bg-white px-2 py-1.5 text-xs text-gray-700"
+                        value={override || ""}
+                        onChange={e => {
+                          const value = providerCapabilities.find(capability => capability === e.currentTarget.value);
+                          if (member) {
+                            patch({
+                              category: draft.members.length === 1 ? value || detectedCategory : draft.category,
+                              members: draft.members.map(item => item.id === member.id ? { ...item, category: value } : item),
+                            });
+                            setConfirmed(false);
+                            return;
+                          }
+                          setSourceCapabilities(current => ({ ...current, [key]: value }));
+                        }}
+                      >
+                        <option value="" disabled={!!member && (detectedCategory === "unsupported" || (draft.members.length > 1 && detectedCategory !== draft.category))}>
+                          {t("services.sourceCapabilityAuto", t(detectedCategory === "unsupported" ? "services.sourceCapabilityUnsupported" : `services.${detectedCategory}`))}
+                        </option>
+                        {providerCapabilities.map(capability => (
+                          <option key={capability} value={capability} disabled={!!member && draft.members.length > 1 && capability !== draft.category}>
+                            {t(`services.${capability}`)}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <button class={buttonClass} disabled={!!member || incompatible} onClick={() => add(model, override)}>{t(member ? "services.added" : incompatible ? "services.incompatible" : "services.add")}</button>
+                  </div>
+                </div>
+              );
             })}</div>
           </div>
           {formError && <p role="alert" class="text-sm text-red-600">{formError}</p>}

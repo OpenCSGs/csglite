@@ -8,6 +8,59 @@ import (
 	"github.com/opencsgs/csglite/internal/imagegen"
 )
 
+func TestFormatRuntimeStatusTorchBuild(t *testing.T) {
+	tests := []struct {
+		name   string
+		status imagegen.RuntimeStatus
+		want   string
+	}{
+		{
+			name: "cuda build without device",
+			status: imagegen.RuntimeStatus{
+				VenvDir: "/venv", Hardware: imagegen.HardwareCUDA,
+				TorchVersion: "2.15.0+cu128", TorchCUDAVersion: "12.8",
+			},
+			want: "  torch: 2.15.0+cu128 (cuda 12.8, no device)\n",
+		},
+		{
+			name: "cuda build with device",
+			status: imagegen.RuntimeStatus{
+				VenvDir: "/venv", Hardware: imagegen.HardwareCUDA,
+				TorchVersion: "2.15.0+cu128", TorchCUDAVersion: "12.8",
+				TorchCUDA: true, TorchDevice: "NVIDIA GeForce RTX 4090",
+			},
+			want: "  torch: 2.15.0+cu128 (cuda 12.8, NVIDIA GeForce RTX 4090)\n",
+		},
+		{
+			name: "cpu wheel",
+			status: imagegen.RuntimeStatus{
+				VenvDir: "/venv", Hardware: imagegen.HardwareCUDA,
+				TorchVersion: "2.15.0+cpu",
+			},
+			want: "  torch: 2.15.0+cpu (cpu-only)\n",
+		},
+		{
+			name: "rocm build without device",
+			status: imagegen.RuntimeStatus{
+				VenvDir: "/venv", Hardware: imagegen.HardwareROCm,
+				TorchVersion: "2.15.0+rocm6.2", TorchHIPVersion: "6.2",
+			},
+			want: "  torch: 2.15.0+rocm6.2 (rocm 6.2, no device)\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out := formatRuntimeStatus(runtimeImage, tt.status)
+			if !strings.Contains(out, tt.want) {
+				t.Fatalf("formatRuntimeStatus() missing %q:\n%s", tt.want, out)
+			}
+			if tt.name == "cuda build without device" && strings.Contains(out, "cpu-only") {
+				t.Fatalf("formatRuntimeStatus() mislabelled a CUDA build as cpu-only:\n%s", out)
+			}
+		})
+	}
+}
+
 func TestRuntimeKindFromArg(t *testing.T) {
 	for arg, want := range map[string]runtimeKind{
 		"image":      runtimeImage,

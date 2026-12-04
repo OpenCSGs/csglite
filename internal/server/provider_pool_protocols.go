@@ -126,6 +126,10 @@ func (s *Server) fillPoolProtocols(pool config.ProviderPool, out *api.ProviderPo
 		}
 		info, _ := s.poolMemberInfo(member)
 		kind := modelServiceCategory(info, pool.Category)
+		if member.Category != "" && member.Category != kind {
+			kind = member.Category
+			info = api.ModelInfo{}
+		}
 		paths := modelServiceProtocols(kind, info, member.Source)
 		if count == 0 {
 			common = paths
