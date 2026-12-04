@@ -387,6 +387,9 @@ func responsesRequestToOpenAIChatRequest(req openAIResponsesRequest) (api.OpenAI
 		Messages:          messages,
 		Tools:             responsesToolsToOpenAITools(req.Tools),
 		ParallelToolCalls: req.ParallelToolCalls,
+		Temperature:       req.Temperature,
+		TopP:              req.TopP,
+		MaxTokens:         req.MaxOutputTokens,
 	}
 	if toolChoice := responsesToolChoiceToOpenAI(req.ToolChoice); toolChoice != nil {
 		chatReq.ToolChoice = toolChoice

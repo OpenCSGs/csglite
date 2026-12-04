@@ -334,6 +334,8 @@ func estimateBodyTokens(body map[string]interface{}) (prompt int, maxTokens int)
 		maxTokens = v
 	} else if v, ok := body["max_completion_tokens"].(float64); ok {
 		maxTokens = int(v)
+	} else if v, ok := body["max_completion_tokens"].(int); ok {
+		maxTokens = v
 	}
 	return prompt, maxTokens
 }

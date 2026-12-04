@@ -15224,7 +15224,10 @@
             "type": "string"
           },
           "parameters": {},
-          "arguments": {}
+          "arguments": {},
+          "strict": {
+            "type": "boolean"
+          }
         }
       },
       "Tool": {
@@ -15298,6 +15301,12 @@
             ]
           },
           "thinking": {
+            "type": "string"
+          },
+          "reasoning_content": {
+            "type": "string"
+          },
+          "reasoning": {
             "type": "string"
           },
           "tool_calls": {
@@ -19304,6 +19313,8 @@
       },
       "OpenAIChatRequest": {
         "type": "object",
+        "additionalProperties": true,
+        "description": "OpenAI-compatible Chat Completions request. Standard parameters and safe model extension parameters are preserved; internal runtime, slot, and credential keys are filtered.",
         "required": [
           "model",
           "messages"
@@ -19368,6 +19379,73 @@
           "max_tokens": {
             "type": "integer"
           },
+          "max_completion_tokens": {
+            "type": "integer",
+            "description": "Upper bound for generated completion tokens, including visible output and reasoning tokens."
+          },
+          "reasoning_effort": {
+            "type": "string",
+            "description": "Reasoning effort level for reasoning models (for example none, low, medium, high)."
+          },
+          "thinking": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": true
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "description": "Model thinking control payload (for example {\"type\": \"disabled\"} or {\"type\": \"enabled\"})."
+          },
+          "enable_thinking": {
+            "type": "boolean",
+            "description": "Top-level thinking toggle supported by Qwen and compatible backends."
+          },
+          "presence_penalty": {
+            "type": "number"
+          },
+          "frequency_penalty": {
+            "type": "number"
+          },
+          "n": {
+            "type": "integer"
+          },
+          "user": {
+            "type": "string"
+          },
+          "store": {
+            "type": "boolean"
+          },
+          "metadata": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "service_tier": {
+            "type": "string"
+          },
+          "modalities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "audio": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "prediction": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "web_search_options": {
+            "type": "object",
+            "additionalProperties": true
+          },
           "num_ctx": {
             "type": "integer"
           },
@@ -19390,10 +19468,20 @@
             "type": "integer"
           },
           "stop": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "logprobs": {
             "type": "boolean",

@@ -313,6 +313,10 @@ func (e *sglangEngine) RuntimeError() error {
 	return e.runtimeErr
 }
 
+func (e *sglangEngine) ChatCompletion(ctx context.Context, reqBody map[string]interface{}) (*http.Response, error) {
+	return e.openAIEngine.ChatCompletion(ctx, normalizeTemplateThinkingRequestBody(reqBody))
+}
+
 func (e *sglangEngine) SupportsNativeToolStreaming() bool { return true }
 
 // EnginePlan returns the exact process plan this engine started with.
