@@ -923,6 +923,9 @@ func anthropicRequestToProxyBody(req api.AnthropicMessageRequest, opts inference
 	}
 	if tools := anthropicToolsToOpenAI(req.Tools); len(tools) > 0 {
 		body["tools"] = tools
+		if anthropicDisableParallelToolUse(req.ToolChoice) {
+			body["parallel_tool_calls"] = false
+		}
 	}
 	if toolChoice := anthropicToolChoiceToOpenAI(req.ToolChoice); toolChoice != nil {
 		body["tool_choice"] = toolChoice
@@ -1177,6 +1180,18 @@ func anthropicToolChoiceToOpenAI(choice interface{}) interface{} {
 	default:
 		return choice
 	}
+}
+
+// anthropicDisableParallelToolUse reports whether an Anthropic tool_choice
+// object sets disable_parallel_tool_use, which maps to OpenAI's
+// parallel_tool_calls=false.
+func anthropicDisableParallelToolUse(choice interface{}) bool {
+	value, ok := choice.(map[string]interface{})
+	if !ok {
+		return false
+	}
+	disabled, _ := value["disable_parallel_tool_use"].(bool)
+	return disabled
 }
 
 func anthropicToolChoiceTypeToOpenAI(kind, name string) interface{} {

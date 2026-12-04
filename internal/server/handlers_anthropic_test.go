@@ -1034,3 +1034,46 @@ func TestAnthropicMessagesToOpenAI_PreservesImageBlocks(t *testing.T) {
 		t.Fatalf("messages =\n%s\nwant\n%s", data, want)
 	}
 }
+
+func TestAnthropicRequestToProxyBodyForwardsDisableParallelToolUse(t *testing.T) {
+	cases := []struct {
+		name       string
+		toolChoice string
+		want       interface{}
+	}{
+		{name: "auto disabled", toolChoice: `{"type":"auto","disable_parallel_tool_use":true}`, want: false},
+		{name: "any disabled", toolChoice: `{"type":"any","disable_parallel_tool_use":true}`, want: false},
+		{name: "tool disabled", toolChoice: `{"type":"tool","name":"exec","disable_parallel_tool_use":true}`, want: false},
+		{name: "explicitly allowed", toolChoice: `{"type":"auto","disable_parallel_tool_use":false}`, want: nil},
+		{name: "unset", toolChoice: `{"type":"auto"}`, want: nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := `{
+			  "model": "test/model",
+			  "max_tokens": 64,
+			  "messages": [{"role":"user","content":"run pwd"}],
+			  "tools": [{"name":"exec","input_schema":{"type":"object"}}],
+			  "tool_choice": ` + tc.toolChoice + `
+			}`
+			var req api.AnthropicMessageRequest
+			if err := json.Unmarshal([]byte(raw), &req); err != nil {
+				t.Fatalf("decode request: %v", err)
+			}
+			body, err := anthropicRequestToProxyBody(req, inference.Options{}, false)
+			if err != nil {
+				t.Fatalf("anthropicRequestToProxyBody: %v", err)
+			}
+			got, ok := body["parallel_tool_calls"]
+			if tc.want == nil {
+				if ok {
+					t.Fatalf("parallel_tool_calls = %#v, want unset", got)
+				}
+				return
+			}
+			if got != tc.want {
+				t.Fatalf("parallel_tool_calls = %#v, want %#v", got, tc.want)
+			}
+		})
+	}
+}
