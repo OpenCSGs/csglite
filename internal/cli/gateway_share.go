@@ -19,7 +19,7 @@ func newGatewayShareCmd() *cobra.Command {
 	var endpointName, upstreamModel string
 	var application edge.SubmitRequest
 	cmd := &cobra.Command{
-		Use: "share SERVICE", Short: "Submit a gateway chat service for review on CSGHub",
+		Use: "share SERVICE", Short: "Submit a gateway model service for review on CSGHub",
 		Example: "  csghub-lite gateway share lab-chat --endpoint http://192.168.1.20:8000/v1 --model org/chat --prompt-price 100 --completion-price 200",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -68,8 +68,8 @@ func newGatewayShareCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if !pool.Enabled || !slices.Contains(pool.InferenceProtocols, "chat/completions") {
-				return fmt.Errorf("gateway service %q must be enabled and support chat/completions", service)
+			if !pool.Enabled || !slices.ContainsFunc(pool.InferenceProtocols, edge.SupportsProtocol) {
+				return fmt.Errorf("gateway service %q must be enabled and provide a supported inference protocol", service)
 			}
 			if !status.Enabled {
 				if err := requestLocalJSON(cmd, http.MethodPut, "/api/edge", map[string]bool{"enabled": true}, &status); err != nil {
@@ -86,7 +86,7 @@ func newGatewayShareCmd() *cobra.Command {
 	account.flags(cmd)
 	endpoint.flags(cmd)
 	cmd.Flags().StringVar(&endpointName, "endpoint-name", "", "gateway endpoint name (defaults to SERVICE)")
-	cmd.Flags().StringVar(&upstreamModel, "model", "", "upstream chat model ID for --endpoint")
+	cmd.Flags().StringVar(&upstreamModel, "model", "", "upstream model ID for --endpoint")
 	cmd.MarkFlagsRequiredTogether("model", "endpoint")
 	addEdgeApplicationFlags(cmd, &application)
 	cmd.Flags().Lookup("name").Usage = "public model name (defaults to SERVICE)"
@@ -161,7 +161,7 @@ func gatewayServiceForShare(cmd *cobra.Command, service string, upstream *api.Th
 		return pool, fmt.Errorf("endpoint %q returned an empty model ID", upstream.Name)
 	}
 	req := api.ProviderPoolCreateRequest{
-		Name: service, Model: service, Category: "chat", Policy: "fixed",
+		Name: service, Model: service, Policy: "fixed",
 		Members: []api.ProviderPoolMember{{ID: uuid.NewString(), Source: "provider:" + id, Model: selected.Model, Weight: 100}},
 	}
 	err = requestLocalJSON(cmd, http.MethodPost, servicesPath, req, &pool)

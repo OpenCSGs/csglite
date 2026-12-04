@@ -19,7 +19,7 @@ csghub-lite gateway enable SERVICE_MANAGEMENT_ID
 
 ## 把局域网模型共享到 CSGHub
 
-启动本机服务后，可以用一条命令接入局域网的 OpenAI 兼容 endpoint、发布聊天模型服务并向 SaaS 提交审核。将 `--endpoint` 换成 Lite 所在机器能访问的 API 基址，`--model` 填上游模型 ID。以下示例适用于 macOS 和 Linux shell，`CSGHUB_TOKEN` 为用户的 CSGHub Access Token。
+启动本机服务后，可以用一条命令接入局域网的 OpenAI 兼容 endpoint、按上游模型的能力发布服务并向 SaaS 提交审核。将 `--endpoint` 换成 Lite 所在机器能访问的 API 基址，`--model` 填上游模型 ID。以下示例适用于 macOS 和 Linux shell，`CSGHUB_TOKEN` 为用户的 CSGHub Access Token。
 
 ```sh
 csghub-lite gateway share lab-chat \
@@ -30,10 +30,10 @@ csghub-lite gateway share lab-chat \
 
 - **账号和地址**　已登录可省略 `--token`。默认 SaaS 沿用当前配置。私有化部署可在同一条命令追加 `--server-url https://hub.example.com --ai-gateway-url https://gateway.example.com/aigateway`。前者是验证用户 token 的 CSGHub 平台，本机会连接后者并向其提交申请。显式传入的地址和 token 会保存为本机服务配置，供 CLI 退出后继续提供推理。切换 CSGHub 平台时需提供该平台的 token。和重新登录一样，设置 token 会清除之前手动配置的云端 API key。
 - **上游认证**　模型 endpoint 需要认证时加 `--api-key`，自定义请求头使用可重复的 `--header NAME=VALUE`。`--endpoint-name` 指定本地提供方名称，默认与服务名相同。
-- **共享参数**　`--name` 指定 SaaS 上的模型名，默认使用服务名。输入和输出价格均须填写，单位为人民币分／百万 token，免费填 `0`。`--max-concurrency` 默认为 `4`。
+- **共享参数**　`--name` 指定 SaaS 上的模型名，默认使用服务名。输入和输出价格均须填写，单位为人民币分／百万 token，免费填 `0`。图片服务可用 `--media-price` 按张计价，单位为分。`--max-concurrency` 默认为 `4`。
 - **审核与重试**　命令会开启本机端侧连接。通过 `csghub-lite edge applications` 查看审核状态，审核通过后可在线调用。申请失败时，已建立的本地 endpoint 和服务可继续使用。如果提交时连接中断，先查看申请列表，再决定是否重新提交。
 
-已有网关聊天服务可以直接共享。`lab-chat` 对应 `gateway services` 输出里的 `model` 字段。
+已有网关模型服务可以直接共享，包括图像、向量、音频和决策服务。`lab-chat` 对应 `gateway services` 输出里的 `model` 字段。
 
 ```sh
 csghub-lite gateway share lab-chat --prompt-price 0 --completion-price 0

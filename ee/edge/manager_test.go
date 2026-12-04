@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -235,7 +236,7 @@ func TestManagerServesThroughTunnel(t *testing.T) {
 		t.Fatalf("node saw %+v", seen)
 	}
 
-	for _, path := range []string{"/api/ps", "/api/apps/shell", "/v1/models"} {
+	for _, path := range []string{"/api/ps", "/api/apps/shell", "/v1/models", "/v1/completions"} {
 		resp = sess.do(t, http.MethodPost, path, nil)
 		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusNotFound {
@@ -417,20 +418,24 @@ func (h modelCatalogHost) Models(context.Context) []Model { return h.catalog }
 
 func TestManagerBindsModelServiceIDAcrossRestart(t *testing.T) {
 	var registers atomic.Int32
-	submitted := make(chan string, 2)
+	type submittedModel struct {
+		SubmitRequest
+		InferenceProtocols []string `json:"inference_protocols"`
+	}
+	submitted := make(chan submittedModel, 2)
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/v1/edge/nodes", func(w http.ResponseWriter, r *http.Request) {
 		registers.Add(1)
 		_, _ = io.WriteString(w, `{"data":{"token":"node-token"}}`)
 	})
 	mux.HandleFunc("POST /api/v1/edge/applications", func(w http.ResponseWriter, r *http.Request) {
-		var req SubmitRequest
+		var req submittedModel
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Error(err)
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		submitted <- req.LocalModelID
+		submitted <- req
 		_, _ = io.WriteString(w, `{"data":{"id":1}}`)
 	})
 	gateway := httptest.NewServer(mux)
@@ -440,7 +445,7 @@ func TestManagerBindsModelServiceIDAcrossRestart(t *testing.T) {
 	host := modelCatalogHost{
 		fakeHost: &fakeHost{gateway: gateway.URL, token: "user-token"},
 		catalog: []Model{
-			{ID: gatewayID, Ready: true, Source: ModelSourceGateway},
+			{ID: gatewayID, Ready: true, Source: ModelSourceGateway, InferenceProtocols: []string{"images/edits"}},
 			{ID: "acme/model", Ready: true},
 		},
 	}
@@ -450,17 +455,25 @@ func TestManagerBindsModelServiceIDAcrossRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, shared := range host.catalog {
-		if _, err := manager.Submit(t.Context(), SubmitRequest{ModelName: "test-model", LocalModelID: shared.ID}); err != nil {
+		var price int64
+		if len(shared.InferenceProtocols) > 0 {
+			price = 10
+		}
+		if _, err := manager.Submit(t.Context(), SubmitRequest{ModelName: "test-model", LocalModelID: shared.ID, MediaPrice: price}); err != nil {
 			t.Fatal(err)
 		}
 		select {
 		case got := <-submitted:
-			if got != shared.ID {
-				t.Fatalf("gateway received model %q, want %q", got, shared.ID)
+			if got.LocalModelID != shared.ID || !reflect.DeepEqual(got.InferenceProtocols, shared.InferenceProtocols) || got.MediaPrice != price {
+				t.Fatalf("gateway received %+v, want model %+v with price %d", got, shared, price)
 			}
 		default:
 			t.Fatal("gateway did not receive the application")
 		}
+	}
+	status := manager.statusMessage(t.Context())
+	if len(status.Models) != 2 || !reflect.DeepEqual(status.Models[0].InferenceProtocols, host.catalog[0].InferenceProtocols) {
+		t.Fatalf("gateway heartbeat did not advertise protocols: %+v", status.Models)
 	}
 	restarted, err := New(host, dir, "test-node")
 	if err != nil {

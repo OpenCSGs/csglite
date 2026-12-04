@@ -14,6 +14,7 @@ import (
 // a client can only ask for the reply to be spoken once it holds all of it.
 type realtimeResponder struct {
 	server *Server
+	source string
 }
 
 func (s *Server) newRealtimeResponder() realtime.Responder {
@@ -21,9 +22,9 @@ func (s *Server) newRealtimeResponder() realtime.Responder {
 }
 
 func (r *realtimeResponder) Reply(ctx context.Context, model string, history []realtime.Message, onText func(string) error) error {
-	// The empty source lets the model resolve the way a chat completion for it
-	// would: local first, then the cloud and configured providers.
-	eng, err := r.server.getChatEngine(ctx, model, "", 0, 0, -1, "", "", "")
+	// Local sessions use the ordinary model resolution order. Edge sessions
+	// bind an approved local artifact and may not fall back to a provider.
+	eng, err := r.server.getChatEngine(ctx, model, r.source, 0, 0, -1, "", "", "")
 	if err != nil {
 		return err
 	}

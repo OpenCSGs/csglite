@@ -20,9 +20,12 @@ func TestGatewaySharingCLI(t *testing.T) {
 	status := step{"GET", "/api/edge", "", `{"signed_in":true,"enabled":true}`}
 	list := step{"GET", servicesPath, "", `{"pools":[` + pool + `]}`}
 	selectModel := step{"POST", "/api/tags/manage?provider=lan", `{"model":"org/chat"}`, `{"model":"alias"}`}
+	createPool := step{"POST", servicesPath, `{"model":"lab","name":"lab","policy":"fixed","members":[{"id":"MEMBER_ID","source":"provider:lan","model":"alias","weight":100}]}`, pool}
 	submit := step{"POST", "/api/edge/applications", `{"local_model_id":"edge:gateway:pool-1","model_name":"lab","description":"","prompt_price":0,"completion_price":1,"max_concurrency":4}`, `{"data":{"status":"pending"}}`}
 	share := []string{"gateway", "share", "lab", "--prompt-price", "0", "--completion-price", "1"}
-	fromLAN := append(append([]string{}, share...), "--endpoint", "http://lan:8000/v1", "--model", "org/chat", "--endpoint-name", "office")
+	lanEndpoint := append(append([]string{}, share...), "--endpoint", "http://lan:8000/v1", "--endpoint-name", "office")
+	fromLAN := append(append([]string{}, lanEndpoint...), "--model", "org/chat")
+	fromImageLAN := append(append([]string{}, lanEndpoint...), "--model", "org/image-edit", "--api-key", "test-upstream-key", "--header", "X-Site=office", "--media-price", "10")
 
 	for _, tc := range []struct {
 		name      string
@@ -43,12 +46,21 @@ func TestGatewaySharingCLI(t *testing.T) {
 			{"GET", providers, "", `{"providers":[]}`},
 			{"POST", "/api/providers", `{"name":"office","base_url":"http://lan:8000/v1","api_key":"test-upstream-key","provider":"openai","headers":[{"name":"X-Site","value":"office"}]}`, `{"id":"lan"}`},
 			selectModel,
-			{"POST", servicesPath, `{"model":"lab","name":"lab","category":"chat","policy":"fixed","members":[{"id":"MEMBER_ID","source":"provider:lan","model":"alias","weight":100}]}`, pool},
+			createPool,
 			{"PUT", "/api/edge", `{"enabled":true}`, `{"signed_in":true,"enabled":true}`},
 			{"POST", "/api/edge/applications", `{"local_model_id":"edge:gateway:pool-1","model_name":"public-chat","description":"Office chat","prompt_price":0,"completion_price":1,"max_concurrency":2}`, submit.reply},
 		}, ""},
+		{"share image edit endpoint", fromImageLAN, []step{
+			status,
+			{"GET", servicesPath, "", `{"pools":[]}`},
+			{"GET", providers, "", saved},
+			{"POST", selectModel.path, `{"model":"org/image-edit"}`, `{"model":"alias","pipeline_tag":"image-to-image"}`},
+			{"POST", servicesPath, createPool.body, strings.Replace(pool, "chat/completions", "images/edits", 1)},
+			{"POST", submit.path, strings.Replace(submit.body, `"max_concurrency"`, `"media_price":10,"max_concurrency"`, 1), submit.reply},
+		}, ""},
 		{"endpoint mismatch", fromLAN, []step{status, list, {"GET", providers, "", strings.Replace(saved, "http://lan:", "http://another:", 1)}}, "different settings"},
-		{"unavailable model", share, []step{status, {"GET", servicesPath, "", strings.Replace(list.reply, "chat/completions", "embeddings", 1)}}, "chat/completions"},
+		{"embedding service", share, []step{status, {"GET", servicesPath, "", strings.Replace(list.reply, "chat/completions", "embeddings", 1)}, submit}, ""},
+		{"unavailable model", share, []step{status, {"GET", servicesPath, "", strings.Replace(list.reply, "chat/completions", "rerank", 1)}}, "supported inference protocol"},
 		{"invalid token", append(append([]string{}, share...), "--token", "test-user-token"), []step{{"POST", "/api/cloud/auth/token", `{"token":"test-user-token"}`, `{"authenticated":false}`}}, "authenticate"},
 		{"signed out", share, []step{{"GET", "/api/edge", "", `{"signed_in":false}`}}, "--token"},
 		{"missing endpoint", append(append([]string{}, share...), "--api-key", "test-upstream-key"), nil, "requires --endpoint"},

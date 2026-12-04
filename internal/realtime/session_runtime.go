@@ -346,8 +346,18 @@ func (s *Session) ClearInput() error {
 
 // UpdateConfig applies a session.update patch and echoes session.updated.
 func (s *Session) UpdateConfig(patch []byte) error {
+	return s.UpdateConfigWith(patch, nil)
+}
+
+// UpdateConfigWith applies a patch and enforces the transport's model binding
+// before recomputing the pipeline or publishing the updated session.
+func (s *Session) UpdateConfigWith(patch []byte, enforce func(*SessionConfig)) error {
 	s.mu.Lock()
-	if err := s.Config.Merge(patch); err != nil {
+	err := s.Config.Merge(patch)
+	if enforce != nil {
+		enforce(&s.Config)
+	}
+	if err != nil {
 		s.mu.Unlock()
 		return fmt.Errorf("invalid session patch: %w", err)
 	}

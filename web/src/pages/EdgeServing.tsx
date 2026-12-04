@@ -23,6 +23,7 @@ import {
   formatMonth,
   statementTone,
   edgeStateTone,
+  edgePriceKinds,
   edgeErrorText,
   formatYuan,
   filterEdgeApplications,
@@ -71,6 +72,7 @@ const selectedFormModel = computed(() => status.value?.models.find((model) => mo
 const formName = signal("");
 const formPromptPrice = signal("");
 const formCompletionPrice = signal("");
+const formMediaPrice = signal("");
 const formConcurrency = signal("4");
 const formDescription = signal("");
 const submitting = signal(false);
@@ -176,9 +178,11 @@ function applicationModelLabel(id: string): string {
 async function submit(e: Event) {
   e.preventDefault();
   submitError.value = "";
-  const promptPrice = yuanToCents(formPromptPrice.value);
-  const completionPrice = yuanToCents(formCompletionPrice.value);
   const selected = selectedFormModel.value;
+  const kinds = edgePriceKinds(selected?.inference_protocols);
+  const promptPrice = kinds.tokens ? yuanToCents(formPromptPrice.value) : 0;
+  const completionPrice = kinds.tokens ? yuanToCents(formCompletionPrice.value) : 0;
+  const mediaPrice = kinds.media ? yuanToCents(formMediaPrice.value || "0") : 0;
   if (!selected?.ready) {
     submitError.value = t("edge.form.errModel");
     return;
@@ -187,7 +191,7 @@ async function submit(e: Event) {
     submitError.value = t("edge.form.errName");
     return;
   }
-  if (promptPrice === null || completionPrice === null) {
+  if (promptPrice === null || completionPrice === null || mediaPrice === null) {
     submitError.value = t("edge.form.errPrice");
     return;
   }
@@ -199,12 +203,14 @@ async function submit(e: Event) {
       description: formDescription.value.trim(),
       prompt_price: promptPrice,
       completion_price: completionPrice,
+      ...(kinds.media && { media_price: mediaPrice }),
       max_concurrency: Number(formConcurrency.value) || 4,
     });
     applyOpen.value = false;
     formModel.value = "";
     formName.value = "";
     formDescription.value = "";
+    formMediaPrice.value = "";
     activeTab.value = "models";
     modelFilter.value = "all";
     await loadApplications();
@@ -528,8 +534,14 @@ function ModelsTab() {
                       )}
                     </td>
                     <td class="px-3 py-3 align-top text-xs whitespace-nowrap text-gray-600">
-                      <div>{t("edge.apps.inPrice", centsToYuan(app.prompt_price))}</div>
-                      <div>{t("edge.apps.outPrice", centsToYuan(app.completion_price))}</div>
+                      {edgePriceKinds(app.inference_protocols).tokens && (
+                        <>
+                          <div>{t("edge.apps.inPrice", centsToYuan(app.prompt_price))}</div>
+                          <div>{t("edge.apps.outPrice", centsToYuan(app.completion_price))}</div>
+                        </>
+                      )}
+                      {edgePriceKinds(app.inference_protocols).media &&
+                        <div>{t("edge.apps.mediaPrice", centsToYuan(app.media_price ?? 0))}</div>}
                     </td>
                     <td class="px-3 py-3 align-top text-xs text-gray-600">
                       {app.status === "approved" || app.status === "suspended" ? `${Math.round((1 - app.commission_rate) * 100)}%` : "—"}
@@ -633,26 +645,42 @@ function ApplyDialog({ status: st }: { status: EdgeStatus }) {
                 />
                 <span class="mt-1 block text-xs text-gray-400">{t("edge.form.nameHint")}</span>
               </label>
-              <label class="block text-sm">
-                <span class="text-gray-700">{t("edge.form.promptPrice")}</span>
-                <input
-                  class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
-                  inputMode="decimal"
-                  value={formPromptPrice.value}
-                  onInput={(e) => (formPromptPrice.value = (e.target as HTMLInputElement).value)}
-                  placeholder="1.00"
-                />
-              </label>
-              <label class="block text-sm">
-                <span class="text-gray-700">{t("edge.form.completionPrice")}</span>
-                <input
-                  class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
-                  inputMode="decimal"
-                  value={formCompletionPrice.value}
-                  onInput={(e) => (formCompletionPrice.value = (e.target as HTMLInputElement).value)}
-                  placeholder="4.00"
-                />
-              </label>
+              {edgePriceKinds(selectedFormModel.value?.inference_protocols).tokens && (
+                <>
+                  <label class="block text-sm">
+                    <span class="text-gray-700">{t("edge.form.promptPrice")}</span>
+                    <input
+                      class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
+                      inputMode="decimal"
+                      value={formPromptPrice.value}
+                      onInput={(e) => (formPromptPrice.value = (e.target as HTMLInputElement).value)}
+                      placeholder="1.00"
+                    />
+                  </label>
+                  <label class="block text-sm">
+                    <span class="text-gray-700">{t("edge.form.completionPrice")}</span>
+                    <input
+                      class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
+                      inputMode="decimal"
+                      value={formCompletionPrice.value}
+                      onInput={(e) => (formCompletionPrice.value = (e.target as HTMLInputElement).value)}
+                      placeholder="4.00"
+                    />
+                  </label>
+                </>
+              )}
+              {edgePriceKinds(selectedFormModel.value?.inference_protocols).media && (
+                <label class="block text-sm">
+                  <span class="text-gray-700">{t("edge.form.mediaPrice")}</span>
+                  <input
+                    class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
+                    inputMode="decimal"
+                    value={formMediaPrice.value}
+                    onInput={(e) => (formMediaPrice.value = (e.target as HTMLInputElement).value)}
+                    placeholder="0.00"
+                  />
+                </label>
+              )}
               <label class="block text-sm">
                 <span class="text-gray-700">{t("edge.form.concurrency")}</span>
                 <input

@@ -1,10 +1,21 @@
 import type { EdgeApplication, EdgeApplicationStatus, EdgeServingStats, EdgeState, EdgeStatementStatus } from "./api/client";
 
-/** Converts a price in yuan per million tokens (what owners type) to cents. */
+/** Converts a displayed price in yuan to cents. */
 export function yuanToCents(value: string): number | null {
   const trimmed = value.trim();
   if (trimmed === "" || !/^\d+(\.\d{1,2})?$/.test(trimmed)) return null;
   return Math.round(Number(trimmed) * 100);
+}
+
+const edgeMediaProtocols = new Set([
+  "images/generations", "images/edits", "audio/transcriptions", "audio/speech", "realtime/transcription",
+]);
+
+export function edgePriceKinds(protocols?: string[]): { tokens: boolean; media: boolean } {
+  return {
+    tokens: !protocols?.length || protocols.some((protocol) => !edgeMediaProtocols.has(protocol)),
+    media: protocols?.some((protocol) => edgeMediaProtocols.has(protocol)) ?? false,
+  };
 }
 
 /** Formats cents as yuan with two decimals. */

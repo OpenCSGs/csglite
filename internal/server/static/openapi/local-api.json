@@ -7952,6 +7952,16 @@
               }
             }
           },
+          "400": {
+            "description": "The request body is invalid or the media price is negative.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "403": {
             "description": "This edition's model contribution limit is reached (see `model_limit` on GET /api/edge).",
             "content": {
@@ -12728,6 +12738,11 @@
             ],
             "description": "Model source. An omitted source means local."
           },
+          "inference_protocols": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Shareable inference paths relative to /v1, derived from the model or model service."
+          },
           "ready": {
             "type": "boolean",
             "description": "Whether the selected source can serve the model now."
@@ -12819,6 +12834,11 @@
           "completion_price": {
             "type": "integer",
             "description": "Cents per million completion tokens."
+          },
+          "media_price": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Cents per image, audio result, or realtime transcription session. Defaults to zero."
           },
           "max_concurrency": {
             "type": "integer"

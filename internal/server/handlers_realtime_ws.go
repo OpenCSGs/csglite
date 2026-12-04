@@ -94,6 +94,10 @@ func (s *Server) handleRealtimeWebSocket(w http.ResponseWriter, r *http.Request)
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
+	binding, bound := r.Context().Value(edgeRealtimeKey{}).(edgeRealtimeBinding)
+	if bound {
+		binding.apply(&cfg)
+	}
 	if err := s.admitRealtimeSession(); err != nil {
 		writeOpenAIError(w, http.StatusServiceUnavailable, "server_error", err.Error())
 		return
@@ -124,7 +128,11 @@ func (s *Server) handleRealtimeWebSocket(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	defer session.Close()
-	session.SetResponder(ctx, s.newRealtimeResponder())
+	if bound {
+		session.SetResponder(ctx, &realtimeResponder{server: s, source: "local"})
+	} else {
+		session.SetResponder(ctx, s.newRealtimeResponder())
+	}
 	log.Printf("REALTIME: session %s pipeline=%s model=%q", session.ID, session.Pipeline(), cfg.Model)
 	if startTranscription != nil {
 		startTranscription(session)
@@ -162,7 +170,11 @@ func (s *Server) runRealtimeLoop(ctx context.Context, conn *websocket.Conn, sess
 func (s *Server) dispatchRealtimeEvent(ctx context.Context, session *realtime.Session, ev realtime.ClientEvent) error {
 	switch ev.Type {
 	case realtime.ClientSessionUpdate:
-		if err := session.UpdateConfig(ev.Session); err != nil {
+		var enforce func(*realtime.SessionConfig)
+		if binding, bound := ctx.Value(edgeRealtimeKey{}).(edgeRealtimeBinding); bound {
+			enforce = binding.apply
+		}
+		if err := session.UpdateConfigWith(ev.Session, enforce); err != nil {
 			session.EmitError("invalid_session", err.Error(), ev.EventID)
 		}
 	case realtime.ClientInputAudioAppend:

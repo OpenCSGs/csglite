@@ -1,9 +1,12 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -18,6 +21,7 @@ import (
 	"github.com/opencsgs/csglite/internal/license"
 	"github.com/opencsgs/csglite/internal/model"
 	"github.com/opencsgs/csglite/internal/observability"
+	"github.com/opencsgs/csglite/internal/realtime"
 	"github.com/opencsgs/csglite/pkg/api"
 )
 
@@ -101,20 +105,26 @@ func TestEdgeLocalAPIRequiresManager(t *testing.T) {
 	}
 }
 
-func TestEdgeServableModel(t *testing.T) {
+func TestEdgeLocalProtocols(t *testing.T) {
+	chat := []string{"chat/completions", "responses", "messages", "messages/count_tokens"}
 	cases := []struct {
 		info api.ModelInfo
-		want bool
+		want []string
 	}{
-		{api.ModelInfo{Category: "language_model", PipelineTag: "text-generation"}, true},
-		{api.ModelInfo{PipelineTag: "image-text-to-text"}, true},
-		{api.ModelInfo{Category: "embedding", PipelineTag: "feature-extraction"}, false},
-		{api.ModelInfo{Category: "image_generation", PipelineTag: "text-to-image"}, false},
-		{api.ModelInfo{Category: "language_model", DecisionOnly: true}, false},
+		{api.ModelInfo{Category: "language_model", PipelineTag: "text-generation"}, chat},
+		{api.ModelInfo{PipelineTag: "image-text-to-text"}, chat},
+		{api.ModelInfo{PipelineTag: "video-text-to-text"}, chat},
+		{api.ModelInfo{Category: "embedding", PipelineTag: "feature-extraction"}, []string{"embeddings"}},
+		{api.ModelInfo{Category: "image_generation", PipelineTag: "text-to-image"}, []string{"images/generations"}},
+		{api.ModelInfo{PipelineTag: "image-to-image"}, []string{"images/edits"}},
+		{api.ModelInfo{PipelineTag: "automatic-speech-recognition"}, []string{"audio/transcriptions", "realtime/transcription"}},
+		{api.ModelInfo{PipelineTag: "text-to-speech"}, []string{"audio/speech"}},
+		{api.ModelInfo{Category: "language_model", DecisionOnly: true}, []string{"decisions"}},
+		{api.ModelInfo{PipelineTag: "text-to-video"}, nil},
 	}
 	for _, c := range cases {
-		if got := edgeServableModel(c.info); got != c.want {
-			t.Errorf("edgeServableModel(%+v) = %v, want %v", c.info, got, c.want)
+		if got := edgeLocalProtocols(c.info); !slices.Equal(got, c.want) {
+			t.Errorf("edgeLocalProtocols(%+v) = %v, want %v", c.info, got, c.want)
 		}
 	}
 }
@@ -386,5 +396,113 @@ func TestEdgeSubmitEnforcesCommunityModelLimit(t *testing.T) {
 	s.handleEdgeSubmit(rec, req, m)
 	if rec.Code != http.StatusOK || !submitted.Load() {
 		t.Fatalf("status = %d %s, want the submission to go through", rec.Code, rec.Body.String())
+	}
+}
+
+func TestEdgeRoutesImageEditServiceMultipart(t *testing.T) {
+	s := newTestServer(t)
+	const image = "image bytes from the gateway"
+	const upstreamID = "org/qwen-image-edit"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/images/edits" || r.FormValue("model") != upstreamID {
+			t.Errorf("unexpected request: %s model=%q", r.URL.Path, r.FormValue("model"))
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		file, _, err := r.FormFile("image")
+		if err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		defer file.Close()
+		payload, err := io.ReadAll(file)
+		if err != nil || string(payload) != image {
+			t.Errorf("reference image = %q, err = %v", payload, err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"created":1,"data":[{"b64_json":"aW1hZ2U="}]}`)
+	}))
+	defer upstream.Close()
+	if err := config.SaveProviders([]config.ThirdPartyProvider{{ID: "edge-images", Name: "Images", Enabled: true, BaseURL: upstream.URL + "/v1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.AddProviderModelSelection("edge-images", config.ProviderModelSelection{Model: upstreamID, PipelineTag: "image-to-image"}); err != nil {
+		t.Fatal(err)
+	}
+	pool := config.ProviderPool{ID: "edge-edit", Name: "Image edits", Model: "public-image", Enabled: true, Policy: "fixed",
+		Members: []config.ProviderPoolMember{{ID: "image", Source: "provider:edge-images", Model: upstreamID}}}
+	if err := config.SaveProviderPools([]config.ProviderPool{pool}); err != nil {
+		t.Fatal(err)
+	}
+	host := edgeHost{s}
+	id := edge.ModelServiceID(pool.ID)
+	if !slices.ContainsFunc(host.Models(t.Context()), func(m edge.Model) bool {
+		return m.ID == id && m.Ready && slices.Equal(m.InferenceProtocols, []string{"images/edits"})
+	}) {
+		t.Fatalf("the image editing service is missing from the Edge catalog: %+v", host.Models(t.Context()))
+	}
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	if err := form.WriteField("model", id); err != nil {
+		t.Fatal(err)
+	}
+	if err := form.WriteField("prompt", "Change the background"); err != nil {
+		t.Fatal(err)
+	}
+	file, err := form.CreateFormFile("image", "sample.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(file, image); err != nil {
+		t.Fatal(err)
+	}
+	if err := form.Close(); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/images/edits", &body)
+	req.Header.Set("Content-Type", form.FormDataContentType())
+	host.InferenceHandler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "aW1hZ2U=") {
+		t.Fatalf("edge image edit: %d %s", w.Code, w.Body)
+	}
+	rec := httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(`{"model":"`+id+`","prompt":"draw"}`))
+	host.InferenceHandler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("unadvertised generation endpoint: %d %s", rec.Code, rec.Body)
+	}
+}
+
+type edgeRealtimeTestSender struct{}
+
+func (edgeRealtimeTestSender) Send(realtime.ServerEvent) error     { return nil }
+func (edgeRealtimeTestSender) SendAudio(realtime.AudioFrame) error { return nil }
+
+func TestEdgeRealtimeCannotChangeApprovedModels(t *testing.T) {
+	s := newTestServer(t)
+	binding := edgeRealtimeBinding{sessionType: "realtime", chat: "owner/chat", asr: "owner/asr", tts: "owner/tts"}
+	var cfg realtime.SessionConfig
+	binding.apply(&cfg)
+	session, err := realtime.NewSession(cfg, edgeRealtimeTestSender{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	ctx := context.WithValue(t.Context(), edgeRealtimeKey{}, binding)
+	patches := []string{
+		`{"type":"transcription","model":"other/chat","audio":{"input":{"transcription":{"model":"other/asr"}},"output":{"model":"other/tts"}}}`,
+		`{"model":"other/chat","audio":{"output":{"model":"other/tts","voice":12}}}`,
+		`{"audio":null}`,
+	}
+	for _, patch := range patches {
+		if err := s.dispatchRealtimeEvent(ctx, session, realtime.ClientEvent{Type: realtime.ClientSessionUpdate, Session: json.RawMessage(patch)}); err != nil {
+			t.Fatal(err)
+		}
+		got := session.Config
+		if got.Type != binding.sessionType || got.Model != binding.chat || got.TranscriptionModel() != binding.asr || got.Audio.Output.Model != binding.tts {
+			t.Fatalf("patch %s changed the binding: %+v", patch, got)
+		}
 	}
 }

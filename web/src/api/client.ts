@@ -3755,6 +3755,7 @@ export interface EdgeModel {
   state?: EdgeModelState;
   format?: string;
   context_length?: number;
+  inference_protocols?: string[];
 }
 
 /** How an application served over the last `window_days` days. */
@@ -3810,6 +3811,8 @@ export interface EdgeApplication {
   model_state?: EdgeRuntimeState;
   stats?: EdgeServingStats;
   created_at: string;
+  inference_protocols?: string[];
+  media_price?: number;
 }
 
 export interface EdgeSubmitRequest {
@@ -3822,6 +3825,8 @@ export interface EdgeSubmitRequest {
   /** Cents per million completion tokens. */
   completion_price: number;
   max_concurrency?: number;
+  /** Cents per image, audio result, or realtime transcription session. */
+  media_price?: number;
 }
 
 export interface EdgeEarningRow {

@@ -20,7 +20,7 @@ type observationRequestCapture struct {
 	done      chan struct{}
 }
 
-type observationReadCloser struct {
+type requestBodyReadCloser struct {
 	io.Reader
 	io.Closer
 }
@@ -51,11 +51,11 @@ func captureObservationRequest(r *http.Request) *observationRequestCapture {
 		if err != nil {
 			rest = observationReadError{err}
 		}
-		r.Body = observationReadCloser{Reader: io.MultiReader(bytes.NewReader(data), rest), Closer: r.Body}
+		r.Body = requestBodyReadCloser{Reader: io.MultiReader(bytes.NewReader(data), rest), Closer: r.Body}
 		return c
 	}
 	if r.Body != nil {
-		r.Body = observationReadCloser{Reader: io.TeeReader(r.Body, writer), Closer: r.Body}
+		r.Body = requestBodyReadCloser{Reader: io.TeeReader(r.Body, writer), Closer: r.Body}
 	}
 	return c
 }

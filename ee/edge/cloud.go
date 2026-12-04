@@ -207,6 +207,7 @@ type SubmitRequest struct {
 	Description     string `json:"description"`
 	PromptPrice     int64  `json:"prompt_price"`
 	CompletionPrice int64  `json:"completion_price"`
+	MediaPrice      int64  `json:"media_price,omitempty"`
 	MaxConcurrency  int    `json:"max_concurrency"`
 }
 
@@ -242,6 +243,12 @@ func (m *Manager) Submit(ctx context.Context, req SubmitRequest) (json.RawMessag
 	if selected.ID != "" {
 		body["quantization"] = selected.Format
 		body["context_length"] = selected.ContextLength
+		if len(selected.InferenceProtocols) != 0 {
+			body["inference_protocols"] = selected.InferenceProtocols
+		}
+	}
+	if req.MediaPrice != 0 {
+		body["media_price"] = req.MediaPrice
 	}
 	data, _, err := m.call(ctx, http.MethodPost, "/api/v1/edge/applications", nil, body)
 	return data, err

@@ -72,9 +72,10 @@ type Model struct {
 	Source string `json:"source,omitempty"`
 	Ready  bool   `json:"ready"`
 	// State is ModelLoaded, ModelLoading or ModelSleeping.
-	State         string `json:"state,omitempty"`
-	Format        string `json:"format,omitempty"`
-	ContextLength int64  `json:"context_length,omitempty"`
+	State              string   `json:"state,omitempty"`
+	Format             string   `json:"format,omitempty"`
+	ContextLength      int64    `json:"context_length,omitempty"`
+	InferenceProtocols []string `json:"inference_protocols,omitempty"`
 	// ActiveRequests counts the requests this model is serving right now.
 	ActiveRequests int `json:"active_requests,omitempty"`
 	// CoveredByService hides a duplicate local choice from new applications
@@ -621,10 +622,11 @@ func (m *Manager) statusMessage(ctx context.Context) controlMessage {
 	out := make([]statusModel, 0, len(models))
 	for _, mod := range models {
 		out = append(out, statusModel{
-			ID:             mod.ID,
-			Ready:          mod.Ready,
-			State:          mod.State,
-			ActiveRequests: mod.ActiveRequests,
+			ID:                 mod.ID,
+			Ready:              mod.Ready,
+			State:              mod.State,
+			ActiveRequests:     mod.ActiveRequests,
+			InferenceProtocols: mod.InferenceProtocols,
 		})
 	}
 	return controlMessage{

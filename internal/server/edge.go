@@ -73,8 +73,9 @@ func (s *Server) stopEdge() {
 type edgeHost struct{ s *Server }
 
 // InferenceHandler serves requests arriving from the gateway. The gateway
-// sends the model ID stored on the approved application. That ID pins the
-// route, independent of any source field or headers from the caller.
+// replaces the caller's model with the approved application's stored ID in
+// the POST body or, for WebSocket upgrades, in the model query parameter.
+// That ID pins the route, independent of any caller-supplied source.
 func (h edgeHost) InferenceHandler() http.Handler {
 	s := h.s
 	mux := http.NewServeMux()
@@ -82,13 +83,21 @@ func (h edgeHost) InferenceHandler() http.Handler {
 	mux.HandleFunc("POST /v1/embeddings", h.withModelRoute(s.handleOpenAIEmbeddings))
 	mux.HandleFunc("POST /v1/responses", h.withModelRoute(s.handleOpenAIResponses))
 	mux.HandleFunc("POST /v1/messages", h.withModelRoute(s.handleAnthropicMessages))
+	mux.HandleFunc("POST /v1/messages/count_tokens", h.withModelRoute(s.handleAnthropicCountTokens))
+	mux.HandleFunc("POST /v1/decisions", h.withModelRoute(s.handleDecisions))
+	mux.HandleFunc("POST /v1/images/generations", h.withModelRoute(s.handleOpenAIImagesGenerations))
+	mux.HandleFunc("POST /v1/images/edits", h.withModelRoute(s.handleOpenAIImagesEdits))
+	mux.HandleFunc("POST /v1/audio/transcriptions", h.withModelRoute(s.handleOpenAIAudioTranscriptions))
+	mux.HandleFunc("POST /v1/audio/speech", h.withModelRoute(s.handleOpenAIAudioSpeech))
+	mux.HandleFunc("GET /v1/realtime", h.handleRealtime)
+	mux.HandleFunc("GET /v1/realtime/transcription", h.handleRealtime)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not served to the gateway")
 	})
 	// The edge marker must be in place before observability reads it.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := context.WithValue(r.Context(), edgeRequestContextKey{}, r.Header.Get(edge.HeaderRequestID))
-		correlationMiddleware(s.observabilityMiddleware(mux)).ServeHTTP(w, r.WithContext(ctx))
+		correlationMiddleware(s.observabilityMiddleware(providerPoolUsageMiddleware(mux))).ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
@@ -97,6 +106,11 @@ func (h edgeHost) withModelRoute(next http.HandlerFunc) http.HandlerFunc {
 		// The tunnel guard bounds the body before the inference handler runs.
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				writeOpenAIError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "edge request body is too large")
+				return
+			}
 			writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "unable to read edge request")
 			return
 		}
@@ -106,7 +120,8 @@ func (h edgeHost) withModelRoute(next http.HandlerFunc) http.HandlerFunc {
 			writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
 			return
 		}
-		model, source, err := h.modelRoute(target.Model, strings.TrimPrefix(r.URL.Path, "/v1/"))
+		protocol := strings.TrimPrefix(r.URL.Path, "/v1/")
+		model, source, err := h.modelRoute(target.Model, protocol)
 		if err != nil {
 			writeOpenAIInferenceError(w, err)
 			return
@@ -127,6 +142,15 @@ func (h edgeHost) withModelRoute(next http.HandlerFunc) http.HandlerFunc {
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		r.ContentLength = int64(len(body))
+		if isPoolAuxiliaryProtocol(protocol) && poolIDFromSource(source) != "" {
+			pool, ok := providerPoolForRequest(model, source)
+			if !ok {
+				writeOpenAIError(w, http.StatusNotFound, "model_not_found", "edge model service not found or disabled")
+				return
+			}
+			h.s.servePoolProtocol(w, r, pool, next, body)
+			return
+		}
 		next(w, r)
 	}
 }
@@ -137,7 +161,12 @@ func (h edgeHost) modelRoute(id, protocol string) (model, source string, err err
 		if edge.IsRoutedModelID(id) {
 			return "", "", inference.NewHTTPStatusError(http.StatusNotFound, "shared model route is no longer supported")
 		}
-		return id, "local", nil
+		switch protocol {
+		case "chat/completions", "responses", "messages", "embeddings":
+			return id, "local", nil
+		default:
+			return h.localModelRoute(id, protocol)
+		}
 	}
 	source = poolSource(serviceID)
 	pool, ok := providerPoolForRequest("", source)
@@ -148,13 +177,13 @@ func (h edgeHost) modelRoute(id, protocol string) (model, source string, err err
 	if !available {
 		return "", "", providerPoolUnavailableError(pool)
 	}
-	if !slices.Contains(details.InferenceProtocols, "chat/completions") || !slices.Contains(details.InferenceProtocols, protocol) {
+	if !slices.Contains(edgePoolProtocols(details.InferenceProtocols), protocol) {
 		return "", "", inference.NewHTTPStatusError(http.StatusBadRequest, "endpoint does not match shared model service capability")
 	}
 	return pool.Model, source, nil
 }
 
-// Models lists local models and published AI Gateway chat services.
+// Models lists local models and published AI Gateway services that can be shared.
 func (h edgeHost) Models(context.Context) []edge.Model {
 	out := h.localModels()
 	localByID := make(map[string]int, len(out))
@@ -165,8 +194,9 @@ func (h edgeHost) Models(context.Context) []edge.Model {
 		if !pool.Enabled {
 			continue
 		}
-		details, _ := h.s.providerPoolDetails(pool)
-		if !slices.Contains(details.InferenceProtocols, "chat/completions") {
+		details, available := h.s.providerPoolDetails(pool)
+		protocols := edgePoolProtocols(details.InferenceProtocols)
+		if !available || len(protocols) == 0 {
 			continue
 		}
 		for i, member := range pool.Members {
@@ -182,7 +212,7 @@ func (h edgeHost) Models(context.Context) []edge.Model {
 		}
 		out = append(out, edge.Model{
 			ID: edge.ModelServiceID(pool.ID), Name: pool.Model,
-			Source: edge.ModelSourceGateway, Ready: true, State: edge.ModelLoaded,
+			Source: edge.ModelSourceGateway, Ready: true, State: edge.ModelLoaded, InferenceProtocols: protocols,
 		})
 	}
 	return out
@@ -196,9 +226,14 @@ func (h edgeHost) localModels() []edge.Model {
 	states := h.engineStates()
 	active := h.modelActiveRequests()
 	out := make([]edge.Model, 0, len(infos))
+	_, voiceReady := h.realtimeVoiceDefaults()
 	for _, info := range infos {
-		if !edgeServableModel(info) {
+		protocols := edgeLocalProtocols(info)
+		if len(protocols) == 0 {
 			continue
+		}
+		if voiceReady && slices.Contains(protocols, "chat/completions") {
+			protocols = append(protocols, "realtime")
 		}
 		// A runnable model that is not in memory is still served: it is
 		// asleep and the first request loads it.
@@ -210,13 +245,14 @@ func (h edgeHost) localModels() []edge.Model {
 		// the short inference ID it never changes when another model with
 		// the same name is downloaded, so an approval stays valid for good.
 		out = append(out, edge.Model{
-			ID:             info.ID,
-			Name:           info.Model,
-			Ready:          info.LocalInference != nil && info.LocalInference.Supported,
-			State:          state,
-			Format:         info.Format,
-			ContextLength:  info.ContextWindow,
-			ActiveRequests: active[info.ID],
+			ID:                 info.ID,
+			Name:               info.Model,
+			Ready:              info.LocalInference != nil && info.LocalInference.Supported,
+			State:              state,
+			Format:             info.Format,
+			ContextLength:      info.ContextWindow,
+			ActiveRequests:     active[info.ID],
+			InferenceProtocols: protocols,
 		})
 	}
 	return out
@@ -238,21 +274,50 @@ func (h edgeHost) engineStates() map[string]string {
 	return states
 }
 
-// edgeServableModel reports whether a model answers chat requests:
-// language models and the vision/video chat models (image-text-to-text),
-// which carry no language_model category of their own.
-func edgeServableModel(info api.ModelInfo) bool {
-	if info.DecisionOnly {
-		return false
+func edgeLocalProtocols(info api.ModelInfo) []string {
+	tag := strings.ToLower(strings.TrimSpace(info.PipelineTag))
+	info.PipelineTag = tag
+	if modelServiceCategory(info, "") == "chat" &&
+		info.Category != "language_model" && tag != "image-text-to-text" && tag != "video-text-to-text" && !info.TypedDecisions {
+		return nil
 	}
-	if info.Category == "language_model" {
-		return true
+	protocols := edgePoolProtocols(modelServiceProtocols(modelServiceCategory(info, ""), info, "local"))
+	if slices.Contains(protocols, "audio/transcriptions") {
+		protocols = append(protocols, "realtime/transcription")
 	}
-	switch strings.ToLower(strings.TrimSpace(info.PipelineTag)) {
-	case "image-text-to-text", "video-text-to-text":
-		return true
+	return protocols
+}
+
+func edgePoolProtocols(protocols []string) []string {
+	out := make([]string, 0, len(protocols)+1)
+	for _, protocol := range protocols {
+		if edge.SupportsProtocol(protocol) {
+			out = append(out, protocol)
+		}
 	}
-	return false
+	if slices.Contains(out, "messages") && !slices.Contains(out, "messages/count_tokens") {
+		out = append(out, "messages/count_tokens")
+	}
+	return out
+}
+
+func (h edgeHost) localModelRoute(id, protocol string) (string, string, error) {
+	info, ok := h.localModelInfo(id)
+	if !ok {
+		return "", "", inference.NewHTTPStatusError(http.StatusNotFound, "shared local model is unavailable")
+	}
+	if !slices.Contains(edgeLocalProtocols(info), protocol) {
+		return "", "", inference.NewHTTPStatusError(http.StatusBadRequest, "endpoint does not match shared model capability")
+	}
+	return info.ID, "local", nil
+}
+
+func (h edgeHost) localModelInfo(id string) (api.ModelInfo, bool) {
+	lm, err := h.s.manager.Get(id)
+	if err != nil || lm == nil {
+		return api.ModelInfo{}, false
+	}
+	return h.s.localModelInfoWithID(lm, id), true
 }
 
 func (h edgeHost) ActiveRequests() int {
@@ -360,6 +425,10 @@ func (s *Server) handleEdgeSubmit(w http.ResponseWriter, r *http.Request, m *edg
 	var req edge.SubmitRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if req.MediaPrice < 0 {
+		writeError(w, http.StatusBadRequest, "media_price must be non-negative")
 		return
 	}
 	if !edge.IsRoutedModelID(req.LocalModelID) {
