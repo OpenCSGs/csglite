@@ -827,6 +827,7 @@ func (e *llamaEngine) ChatCompletion(ctx context.Context, reqBody map[string]int
 			reqBody = pinned
 		}
 	}
+	reqBody = normalizeTemplateThinkingRequestBody(reqBody)
 	resp, err := e.postChatCompletion(ctx, reqBody)
 	if err != nil {
 		release()

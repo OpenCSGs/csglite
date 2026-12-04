@@ -432,6 +432,7 @@ type Message struct {
 	Content          interface{} `json:"content"`
 	Thinking         string      `json:"thinking,omitempty"`
 	ReasoningContent string      `json:"reasoning_content,omitempty"`
+	Reasoning        string      `json:"reasoning,omitempty"`
 	ToolCalls        []ToolCall  `json:"tool_calls,omitempty"`
 	// FunctionCall is the legacy assistant function-call field. It is
 	// normalized into ToolCalls before a backend request and on responses.
@@ -477,6 +478,7 @@ type ToolFunction struct {
 	Description string      `json:"description,omitempty"`
 	Parameters  interface{} `json:"parameters,omitempty"`
 	Arguments   interface{} `json:"arguments,omitempty"`
+	Strict      *bool       `json:"strict,omitempty"`
 }
 
 // OpenAIFunction is the legacy Chat Completions function declaration. The
@@ -1277,6 +1279,32 @@ type AIAppOpenResponse struct {
 
 // -- OpenAI-compatible types --
 
+// OpenAIStop accepts either a single JSON string or a JSON array of strings,
+// matching the OpenAI Chat Completions "stop" parameter contract.
+type OpenAIStop []string
+
+func (s *OpenAIStop) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*s = nil
+		return nil
+	}
+	if strings.HasPrefix(trimmed, "\"") {
+		var single string
+		if err := json.Unmarshal(data, &single); err != nil {
+			return err
+		}
+		*s = OpenAIStop{single}
+		return nil
+	}
+	var list []string
+	if err := json.Unmarshal(data, &list); err != nil {
+		return err
+	}
+	*s = OpenAIStop(list)
+	return nil
+}
+
 type OpenAIChatRequest struct {
 	Model             string      `json:"model"`
 	Source            string      `json:"source,omitempty"`
@@ -1287,26 +1315,44 @@ type OpenAIChatRequest struct {
 	// Functions and FunctionCall are the pre-tools Chat Completions fields.
 	// They are accepted for compatibility and normalized into Tools and
 	// ToolChoice when the modern fields are absent.
-	Functions          []OpenAIFunction       `json:"functions,omitempty"`
-	FunctionCall       interface{}            `json:"function_call,omitempty"`
-	ChatTemplateKwargs map[string]interface{} `json:"chat_template_kwargs,omitempty"`
-	StreamOptions      map[string]interface{} `json:"stream_options,omitempty"`
-	Stream             *bool                  `json:"stream,omitempty"`
-	Temperature        *float64               `json:"temperature,omitempty"`
-	TopP               *float64               `json:"top_p,omitempty"`
-	MaxTokens          *int                   `json:"max_tokens,omitempty"`
-	NumCtx             *int                   `json:"num_ctx,omitempty"`
-	NumParallel        *int                   `json:"num_parallel,omitempty"`
-	NGPULayers         *int                   `json:"n_gpu_layers,omitempty"`
-	CacheTypeK         *string                `json:"cache_type_k,omitempty"`
-	CacheTypeV         *string                `json:"cache_type_v,omitempty"`
-	DType              *string                `json:"dtype,omitempty"`
-	Seed               *int                   `json:"seed,omitempty"`
-	Stop               []string               `json:"stop,omitempty"`
-	Logprobs           *bool                  `json:"logprobs,omitempty"`
-	TopLogprobs        *int                   `json:"top_logprobs,omitempty"`
-	LogitBias          map[string]float64     `json:"logit_bias,omitempty"`
-	ResponseFormat     map[string]interface{} `json:"response_format,omitempty"`
+	Functions           []OpenAIFunction       `json:"functions,omitempty"`
+	FunctionCall        interface{}            `json:"function_call,omitempty"`
+	ChatTemplateKwargs  map[string]interface{} `json:"chat_template_kwargs,omitempty"`
+	StreamOptions       map[string]interface{} `json:"stream_options,omitempty"`
+	Stream              *bool                  `json:"stream,omitempty"`
+	Temperature         *float64               `json:"temperature,omitempty"`
+	TopP                *float64               `json:"top_p,omitempty"`
+	MaxTokens           *int                   `json:"max_tokens,omitempty"`
+	MaxCompletionTokens *int                   `json:"max_completion_tokens,omitempty"`
+	ReasoningEffort     *string                `json:"reasoning_effort,omitempty"`
+	Thinking            interface{}            `json:"thinking,omitempty"`
+	EnableThinking      *bool                  `json:"enable_thinking,omitempty"`
+	PresencePenalty     *float64               `json:"presence_penalty,omitempty"`
+	FrequencyPenalty    *float64               `json:"frequency_penalty,omitempty"`
+	N                   *int                   `json:"n,omitempty"`
+	User                *string                `json:"user,omitempty"`
+	Store               *bool                  `json:"store,omitempty"`
+	Metadata            map[string]interface{} `json:"metadata,omitempty"`
+	ServiceTier         *string                `json:"service_tier,omitempty"`
+	Modalities          []string               `json:"modalities,omitempty"`
+	Audio               map[string]interface{} `json:"audio,omitempty"`
+	Prediction          map[string]interface{} `json:"prediction,omitempty"`
+	WebSearchOptions    map[string]interface{} `json:"web_search_options,omitempty"`
+	NumCtx              *int                   `json:"num_ctx,omitempty"`
+	NumParallel         *int                   `json:"num_parallel,omitempty"`
+	NGPULayers          *int                   `json:"n_gpu_layers,omitempty"`
+	CacheTypeK          *string                `json:"cache_type_k,omitempty"`
+	CacheTypeV          *string                `json:"cache_type_v,omitempty"`
+	DType               *string                `json:"dtype,omitempty"`
+	Seed                *int                   `json:"seed,omitempty"`
+	Stop                OpenAIStop             `json:"stop,omitempty"`
+	Logprobs            *bool                  `json:"logprobs,omitempty"`
+	TopLogprobs         *int                   `json:"top_logprobs,omitempty"`
+	LogitBias           map[string]float64     `json:"logit_bias,omitempty"`
+	ResponseFormat      map[string]interface{} `json:"response_format,omitempty"`
+	// Extra carries safe model/provider extension fields from the incoming
+	// JSON body that are not modeled explicitly on this struct.
+	Extra map[string]interface{} `json:"-"`
 }
 
 type OpenAIEmbeddingsRequest struct {

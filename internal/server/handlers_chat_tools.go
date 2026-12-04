@@ -170,7 +170,7 @@ func shouldEmitToolChunk(msg *api.Message) bool {
 	if len(msg.ToolCalls) > 0 {
 		return true
 	}
-	if msg.Thinking != "" {
+	if msg.Thinking != "" || msg.ReasoningContent != "" || msg.Reasoning != "" {
 		return true
 	}
 	if s, ok := msg.Content.(string); ok {
@@ -255,14 +255,21 @@ func ollamaMessagesToOpenAI(messages []api.Message, tools []api.Tool) ([]map[str
 					})
 				}
 				m["tool_calls"] = openAIToolCalls
-				m["content"] = nil
+				if msg.Content != nil && contentAsString(msg.Content) != "" {
+					m["content"] = msg.Content
+				} else {
+					m["content"] = nil
+				}
 				assistantCount++
 			} else {
 				m["content"] = msg.Content
 			}
-			// Preserve reasoning_content for thinking models (e.g., deepseek-v4-pro)
+			// Preserve reasoning fields for thinking models (e.g., deepseek-v4-pro)
 			if msg.ReasoningContent != "" {
 				m["reasoning_content"] = msg.ReasoningContent
+			}
+			if msg.Reasoning != "" {
+				m["reasoning"] = msg.Reasoning
 			}
 			out = append(out, m)
 		case "tool", "function":
