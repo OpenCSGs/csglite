@@ -440,6 +440,12 @@ func openAIChatResponseToOllama(model string, resp api.OpenAIChatResponse) (api.
 	if msg.Thinking != "" {
 		out.Thinking = msg.Thinking
 	}
+	if msg.ReasoningContent != "" {
+		out.ReasoningContent = msg.ReasoningContent
+	}
+	if msg.Reasoning != "" {
+		out.Reasoning = msg.Reasoning
+	}
 	if len(msg.ToolCalls) > 0 {
 		out.ToolCalls = toOllamaToolCalls(msg.ToolCalls)
 	}
