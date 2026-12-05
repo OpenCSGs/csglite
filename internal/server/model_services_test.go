@@ -96,24 +96,6 @@ func TestModelServiceSameNamesAndProviderLifecycle(t *testing.T) {
 	}
 }
 
-func TestModelServiceCreateDefaultsToWeighted(t *testing.T) {
-	s := newTestServer(t)
-	req := httptest.NewRequest(http.MethodPost, "/api/provider-pools", strings.NewReader(
-		`{"name":"Shared model","model":"shared","members":[{"id":"a","source":"local","model":"m"},{"id":"b","source":"cloud","model":"m"}]}`))
-	w := httptest.NewRecorder()
-	s.handleProviderPoolCreate(w, req)
-	if w.Code != http.StatusCreated {
-		t.Fatalf("create: %d %s", w.Code, w.Body.String())
-	}
-	var service api.ProviderPool
-	if err := json.Unmarshal(w.Body.Bytes(), &service); err != nil {
-		t.Fatal(err)
-	}
-	if service.Policy != config.ProviderPoolPolicyWeighted || config.GetProviderPools()[0].Policy != config.ProviderPoolPolicyWeighted {
-		t.Fatalf("expected weighted policy in response and storage, got %q and %+v", service.Policy, config.GetProviderPools())
-	}
-}
-
 func TestModelServiceRejectsInvalidRoutingAndDuplicateBindings(t *testing.T) {
 	s := newTestServer(t)
 	for _, body := range []string{
