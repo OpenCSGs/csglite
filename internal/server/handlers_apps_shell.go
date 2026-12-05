@@ -1098,11 +1098,11 @@ func (s *Server) prepareAIAppShellLaunch(target aiAppOpenTarget, modelID, modelS
 			Dir:    workingDir,
 		}, nil
 	case "kimi-code":
-		models := make([]api.ModelInfo, 0, len(modelIDs))
-		for _, modelID := range modelIDs {
-			models = append(models, api.ModelInfo{Model: modelID})
+		sources, err := s.kimiModelSources(context.Background())
+		if err != nil {
+			return aiAppPreparedLaunch{}, err
 		}
-		if err := kimiagent.SyncConfig(serverURL, openClawProviderAPIKey(config.Get().Token), modelID, models); err != nil {
+		if err := kimiagent.SyncConfig(sources, openClawProviderAPIKey(config.Get().Token), modelID); err != nil {
 			return aiAppPreparedLaunch{}, err
 		}
 		return aiAppPreparedLaunch{

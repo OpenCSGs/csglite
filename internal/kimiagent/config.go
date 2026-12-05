@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/opencsgs/csglite/internal/safefile"
@@ -13,18 +14,44 @@ import (
 const (
 	ProviderID = "csghub_lite"
 
+	// providerIDSeparator joins the managed provider prefix and a source slug.
+	// Every provider block owned by csghub-lite starts with ProviderID.
+	providerIDSeparator = "__"
+
 	// defaultMaxContextSize is used when the server does not report a
 	// context window for a model. kimi-code requires a positive value.
 	defaultMaxContextSize = 262144
 )
 
+// ModelSource is one provider block written to config.toml: the scoped base URL
+// of a model source plus the models that source serves.
+type ModelSource struct {
+	Source  string
+	BaseURL string
+	Models  []api.ModelInfo
+}
+
+type modelSourceGroup struct {
+	ModelSource
+	providerID string
+}
+
 // SyncConfig writes Kimi Code CLI configuration to ~/.kimi-code/config.toml so
 // subsequent launches use csghub-lite as the model provider. Kimi Code reads
 // config.toml for providers and models; the KIMI_MODEL_* environment variables
 // are an alternative, but config.toml is the durable source of truth.
-func SyncConfig(serverURL, apiKey, selectedModelID string, models []api.ModelInfo) error {
-	if strings.TrimSpace(selectedModelID) == "" && len(models) > 0 {
-		selectedModelID = models[0].Model
+//
+// One provider block is written per model source. Each block keeps the scoped
+// base URL of its source, so widening the model list does not change where a
+// request is routed.
+func SyncConfig(sources []ModelSource, apiKey, selectedModelID string) error {
+	selectedModelID = strings.TrimSpace(selectedModelID)
+	groups := normalizeModelSources(sources, selectedModelID)
+	if len(groups) == 0 {
+		return fmt.Errorf("syncing Kimi Code config: no models available")
+	}
+	if selectedModelID == "" {
+		selectedModelID = groups[0].Models[0].Model
 	}
 
 	configPath, err := ConfigPath()
@@ -38,45 +65,232 @@ func SyncConfig(serverURL, apiKey, selectedModelID string, models []api.ModelInf
 		parseTomlFile(string(data), existing)
 	}
 
-	baseURL := strings.TrimRight(serverURL, "/") + "/v1"
-	selectedAlias := modelAlias(strings.TrimSpace(selectedModelID))
-	existing["default_model"] = stringVal(selectedAlias)
-	existing["providers."+ProviderID+".type"] = stringVal("openai")
-	existing["providers."+ProviderID+".base_url"] = stringVal(baseURL)
-	existing["providers."+ProviderID+".api_key"] = stringVal(strings.TrimSpace(apiKey))
+	providerIDs := make([]string, len(groups))
+	for i, group := range groups {
+		providerIDs[i] = group.providerID
+	}
 
 	// Replace the managed model entries, preserving any user-defined models.
-	for key := range existing {
-		if strings.HasPrefix(key, "models.") && strings.HasSuffix(key, ".provider") &&
-			tomlString(existing[key]) == ProviderID {
-			modelKey := strings.TrimSuffix(key, ".provider")
-			delete(existing, modelKey)
-			// Leaving the provider behind keeps a provider-only entry that
-			// kimi-code lists but cannot resolve to a wire model name.
-			delete(existing, modelKey+".provider")
-			delete(existing, modelKey+".model")
-			delete(existing, modelKey+".max_context_size")
-			delete(existing, modelKey+".max_output_size")
+	removeManagedModelEntries(existing)
+	// Drop managed provider blocks that no longer serve a source, so a removed
+	// pool or provider cannot linger in Kimi's list.
+	removeStaleManagedProviders(existing, providerIDs)
+
+	existing["default_model"] = stringVal(modelAlias(selectedModelID))
+	for _, group := range groups {
+		existing["providers."+group.providerID+".type"] = stringVal("openai")
+		existing["providers."+group.providerID+".base_url"] = stringVal(strings.TrimRight(group.BaseURL, "/") + "/v1")
+		existing["providers."+group.providerID+".api_key"] = stringVal(strings.TrimSpace(apiKey))
+		for _, item := range group.Models {
+			modelID := strings.TrimSpace(item.Model)
+			alias := modelAlias(modelID)
+			existing["models."+alias+".provider"] = stringVal(group.providerID)
+			existing["models."+alias+".model"] = stringVal(modelID)
+			// kimi-code requires a positive max_context_size for every model;
+			// fall back to a sane default when the server doesn't report one.
+			ctxSize := item.ContextWindow
+			if ctxSize <= 0 {
+				ctxSize = defaultMaxContextSize
+			}
+			existing["models."+alias+".max_context_size"] = rawVal(fmt.Sprintf("%d", ctxSize))
 		}
-	}
-	for _, item := range models {
-		modelID := strings.TrimSpace(item.Model)
-		if modelID == "" {
-			continue
-		}
-		alias := modelAlias(modelID)
-		existing["models."+alias+".provider"] = stringVal(ProviderID)
-		existing["models."+alias+".model"] = stringVal(modelID)
-		// kimi-code requires a positive max_context_size for every model;
-		// fall back to a sane default when the server doesn't report one.
-		ctxSize := item.ContextWindow
-		if ctxSize <= 0 {
-			ctxSize = defaultMaxContextSize
-		}
-		existing["models."+alias+".max_context_size"] = rawVal(fmt.Sprintf("%d", ctxSize))
 	}
 
 	return writeConfigValues(configPath, existing)
+}
+
+// normalizeModelSources drops unusable groups, puts the selected model's source
+// first, deduplicates model IDs across sources, and assigns one provider ID per
+// group. The selected source keeps the ProviderID name so existing configs and
+// the default model entry stay valid.
+func normalizeModelSources(sources []ModelSource, selectedModelID string) []modelSourceGroup {
+	groups := make([]modelSourceGroup, 0, len(sources))
+	for _, source := range sources {
+		baseURL := strings.TrimRight(strings.TrimSpace(source.BaseURL), "/")
+		if baseURL == "" {
+			continue
+		}
+		models := make([]api.ModelInfo, 0, len(source.Models))
+		for _, item := range source.Models {
+			if strings.TrimSpace(item.Model) == "" {
+				continue
+			}
+			models = append(models, item)
+		}
+		if len(models) == 0 {
+			continue
+		}
+		groups = append(groups, modelSourceGroup{
+			ModelSource: ModelSource{
+				Source:  strings.TrimSpace(source.Source),
+				BaseURL: baseURL,
+				Models:  models,
+			},
+		})
+	}
+	if len(groups) == 0 {
+		return nil
+	}
+
+	selected := 0
+	if selectedModelID != "" {
+		for i, group := range groups {
+			if groupHasModel(group, selectedModelID) {
+				selected = i
+				break
+			}
+		}
+	}
+
+	ordered := make([]modelSourceGroup, 0, len(groups))
+	ordered = append(ordered, groups[selected])
+	rest := make([]modelSourceGroup, 0, len(groups)-1)
+	for i, group := range groups {
+		if i == selected {
+			continue
+		}
+		rest = append(rest, group)
+	}
+	sort.SliceStable(rest, func(i, j int) bool {
+		return sourceRank(rest[i].Source) < sourceRank(rest[j].Source)
+	})
+	ordered = append(ordered, rest...)
+
+	// A model ID can exist in more than one source (for example a pool alias
+	// that shadows a direct provider model). Kimi keys models by ID, so keep the
+	// first occurrence in priority order.
+	seen := make(map[string]struct{})
+	usedProviderIDs := make(map[string]struct{}, len(ordered))
+	for i := range ordered {
+		kept := make([]api.ModelInfo, 0, len(ordered[i].Models))
+		for _, item := range ordered[i].Models {
+			modelID := strings.TrimSpace(item.Model)
+			if _, ok := seen[modelID]; ok {
+				continue
+			}
+			seen[modelID] = struct{}{}
+			kept = append(kept, item)
+		}
+		ordered[i].Models = kept
+		ordered[i].providerID = uniqueProviderID(ordered[i].Source, i == 0, usedProviderIDs)
+	}
+
+	normalized := ordered[:0]
+	for _, group := range ordered {
+		if len(group.Models) == 0 {
+			continue
+		}
+		normalized = append(normalized, group)
+	}
+	return normalized
+}
+
+func groupHasModel(group modelSourceGroup, modelID string) bool {
+	for _, item := range group.Models {
+		if strings.TrimSpace(item.Model) == modelID {
+			return true
+		}
+	}
+	return false
+}
+
+// uniqueProviderID names the selected source's block ProviderID and every other
+// block ProviderID+"__"+source slug, adding a numeric suffix on collision.
+func uniqueProviderID(source string, primary bool, used map[string]struct{}) string {
+	base := ProviderID
+	if !primary {
+		base = ProviderID + providerIDSeparator + sourceSlug(source)
+	}
+	candidate := base
+	for suffix := 2; ; suffix++ {
+		if _, ok := used[candidate]; !ok {
+			used[candidate] = struct{}{}
+			return candidate
+		}
+		candidate = fmt.Sprintf("%s_%d", base, suffix)
+	}
+}
+
+func sourceSlug(source string) string {
+	source = strings.TrimSpace(source)
+	if source == "" {
+		return "local"
+	}
+	var b strings.Builder
+	b.Grow(len(source))
+	for _, r := range source {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	return b.String()
+}
+
+// sourceRank orders the non-selected blocks so output stays stable across
+// launches: cloud, local, third-party providers, pools, then anything else.
+func sourceRank(source string) int {
+	source = strings.ToLower(strings.TrimSpace(source))
+	switch source {
+	case "cloud":
+		return 0
+	case "local", "":
+		return 1
+	}
+	switch {
+	case strings.HasPrefix(source, "provider:"):
+		return 2
+	case strings.HasPrefix(source, "pool:"):
+		return 3
+	default:
+		return 4
+	}
+}
+
+func isManagedProviderID(providerID string) bool {
+	providerID = strings.TrimSpace(providerID)
+	return providerID == ProviderID || strings.HasPrefix(providerID, ProviderID+providerIDSeparator)
+}
+
+func removeManagedModelEntries(existing map[string]tomlValue) {
+	for key := range existing {
+		if !strings.HasPrefix(key, "models.") || !strings.HasSuffix(key, ".provider") {
+			continue
+		}
+		if !isManagedProviderID(tomlString(existing[key])) {
+			continue
+		}
+		modelKey := strings.TrimSuffix(key, ".provider")
+		delete(existing, modelKey)
+		// Leaving the provider behind keeps a provider-only entry that
+		// kimi-code lists but cannot resolve to a wire model name.
+		delete(existing, modelKey+".provider")
+		delete(existing, modelKey+".model")
+		delete(existing, modelKey+".max_context_size")
+		delete(existing, modelKey+".max_output_size")
+	}
+}
+
+func removeStaleManagedProviders(existing map[string]tomlValue, keep []string) {
+	desired := make(map[string]struct{}, len(keep))
+	for _, providerID := range keep {
+		desired[providerID] = struct{}{}
+	}
+	for key := range existing {
+		rest, ok := strings.CutPrefix(key, "providers.")
+		if !ok {
+			continue
+		}
+		providerID, _, ok := strings.Cut(rest, ".")
+		if !ok || !isManagedProviderID(providerID) {
+			continue
+		}
+		if _, ok := desired[providerID]; !ok {
+			delete(existing, key)
+		}
+	}
 }
 
 // ModelAlias sanitizes a model ID into a valid TOML table key for kimi-code's
