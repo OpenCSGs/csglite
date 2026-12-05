@@ -19566,6 +19566,37 @@
           },
           "parallel_tool_calls": {
             "type": "boolean"
+          },
+          "text": {
+            "type": "object",
+            "properties": {
+              "format": {
+                "type": "object",
+                "description": "Output format configuration (text, json_object, or json_schema).",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "text",
+                      "json_object",
+                      "json_schema"
+                    ]
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "schema": {
+                    "type": "object"
+                  },
+                  "strict": {
+                    "type": "boolean"
+                  },
+                  "description": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
           }
         }
       },
