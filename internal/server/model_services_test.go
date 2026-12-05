@@ -87,8 +87,12 @@ func TestModelServiceSameNamesAndProviderLifecycle(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("orphan binding blocked disabling service: %d %s", w.Code, w.Body.String())
 	}
-	if len(config.GetProviderPools()[0].Members) != 2 {
+	saved := config.GetProviderPools()[0]
+	if len(saved.Members) != 2 {
 		t.Fatal("disable removed source bindings")
+	}
+	if saved.Policy != config.ProviderPoolPolicyFailover {
+		t.Fatalf("updating without a policy replaced the failover policy with %q", saved.Policy)
 	}
 }
 

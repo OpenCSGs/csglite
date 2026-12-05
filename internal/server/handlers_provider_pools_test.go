@@ -19,7 +19,10 @@ func TestProviderPoolCRUD(t *testing.T) {
 	create := httptest.NewRequest(http.MethodPost, "/api/provider-pools", strings.NewReader(`{
 		"name":"Code Pool",
 		"model":"code-pool",
-		"members":[{"id":"local-code","source":"local","model":"Qwen/Qwen3-Coder"}]
+		"members":[
+			{"id":"local-code","source":"local","model":"Qwen/Qwen3-Coder"},
+			{"id":"cloud-backup","source":"cloud","model":"coder"}
+		]
 	}`))
 	w := httptest.NewRecorder()
 	s.handleProviderPoolCreate(w, create)
@@ -31,8 +34,8 @@ func TestProviderPoolCRUD(t *testing.T) {
 		t.Fatalf("decode create response: %v", err)
 	}
 	if created.Model != "code-pool" || !created.Enabled ||
-		created.Policy != config.ProviderPoolPolicyPriorityWeight ||
-		len(created.Members) != 1 || created.Members[0].Weight != 100 {
+		created.Policy != config.ProviderPoolPolicyWeighted ||
+		len(created.Members) != 2 || created.Members[0].Weight != 100 || created.Members[1].Weight != 100 {
 		t.Fatalf("created pool = %#v", created)
 	}
 
@@ -45,7 +48,7 @@ func TestProviderPoolCRUD(t *testing.T) {
 	if err := json.NewDecoder(w.Body).Decode(&listed); err != nil {
 		t.Fatalf("decode list response: %v", err)
 	}
-	if len(listed.Pools) != 1 || listed.Pools[0].ID != created.ID {
+	if len(listed.Pools) != 1 || listed.Pools[0].ID != created.ID || listed.Pools[0].Policy != config.ProviderPoolPolicyWeighted {
 		t.Fatalf("listed pools = %#v", listed.Pools)
 	}
 
@@ -65,7 +68,7 @@ func TestProviderPoolCRUD(t *testing.T) {
 		t.Fatalf("decode update response: %v", err)
 	}
 	if updated.Name != "Updated Pool" || updated.Enabled ||
-		updated.Policy != config.ProviderPoolPolicyPriorityWeight ||
+		updated.Policy != config.ProviderPoolPolicyWeighted ||
 		updated.Members[0].Source != "cloud" {
 		t.Fatalf("updated pool = %#v", updated)
 	}

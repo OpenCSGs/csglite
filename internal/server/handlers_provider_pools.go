@@ -115,17 +115,18 @@ func (s *Server) handleProviderPoolDelete(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) newProviderPool(r *http.Request, req api.ProviderPoolCreateRequest) (config.ProviderPool, error) {
+	policy := strings.TrimSpace(req.Policy)
+	if policy == "" {
+		policy = config.DefaultProviderPoolPolicy
+	}
 	pool := config.ProviderPool{
 		ID:       config.GenerateProviderID(),
 		Name:     strings.TrimSpace(req.Name),
 		Model:    strings.TrimSpace(req.Model),
 		Enabled:  boolDefault(req.Enabled, true),
-		Policy:   config.NormalizeProviderPoolPolicy(req.Policy),
+		Policy:   policy,
 		Category: strings.TrimSpace(req.Category),
 		Members:  providerPoolMembersFromAPI(req.Members),
-	}
-	if strings.TrimSpace(req.Policy) != "" && strings.TrimSpace(req.Policy) != pool.Policy {
-		return config.ProviderPool{}, errProviderPool("unsupported provider pool policy")
 	}
 	return pool, s.validateProviderPool(r, pool, config.GetProviderPools(), "")
 }

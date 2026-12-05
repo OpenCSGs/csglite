@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/opencsgs/csglite/internal/config"
 	"github.com/opencsgs/csglite/pkg/api"
 	"github.com/spf13/cobra"
 )
@@ -47,7 +48,7 @@ func newPublishServiceCmd() *cobra.Command {
 	_ = cmd.MarkFlagRequired("member")
 	cmd.Flags().StringVar(&req.Name, "name", "", "display name (defaults to the service ID)")
 	cmd.Flags().StringVar(&req.Category, "category", "chat", "chat, embedding, asr, tts, image or decision")
-	cmd.Flags().StringVar(&req.Policy, "policy", "failover", "routing policy: fixed, failover or weighted")
+	cmd.Flags().StringVar(&req.Policy, "policy", config.DefaultProviderPoolPolicy, "routing policy: weighted, failover, fixed or priority_weight")
 	return cmd
 }
 

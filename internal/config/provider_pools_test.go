@@ -20,6 +20,9 @@ func TestNormalizeProviderPoolsDefaultsLegacyPolicy(t *testing.T) {
 }
 
 func TestNormalizeProviderPoolPolicy(t *testing.T) {
+	if got := NormalizeProviderPoolPolicy(""); got != ProviderPoolPolicyPriorityWeight {
+		t.Errorf("legacy omitted policy normalized to %q", got)
+	}
 	if got := NormalizeProviderPoolPolicy(" semantic "); got != ProviderPoolPolicyPriorityWeight {
 		t.Fatalf("removed semantic policy = %q", got)
 	}

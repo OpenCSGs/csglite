@@ -79,12 +79,14 @@ it("opens the provider catalog only for a new publish action, not when returning
   }
 
   await clickButton("Add model");
-  expect(container.querySelector("dialog[open]")).not.toBeNull();
+  const defaultPolicy = container.querySelector<HTMLOptionElement>('dialog[open] option[value="weighted"]');
+  expect(defaultPolicy?.selected).toBe(true);
+  expect(defaultPolicy?.textContent).toBe("Weighted Routing");
 });
 
 it("lets a user correct a vLLM capability and add sources without randomUUID", async () => {
   vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
-  let saved: { members: { source: string; model: string; category?: string }[] } | undefined;
+  let saved: { policy: string; members: { source: string; model: string; category?: string }[] } | undefined;
   const fetch = vi.mocked(globalThis.fetch);
   const originalFetch = fetch.getMockImplementation()!;
   fetch.mockImplementation(async (input, init) => {
@@ -130,10 +132,11 @@ it("lets a user correct a vLLM capability and add sources without randomUUID", a
   const confirmation = Array.from(container.querySelectorAll("label")).find(label => label.textContent?.includes("I have checked that these sources"));
   await act(() => confirmation!.querySelector("input")!.click());
   await clickButton("Save service");
-  await vi.waitFor(() => expect(saved?.members[1]).toMatchObject({
+  await vi.waitFor(() => expect(saved?.policy).toBe("weighted"));
+  expect(saved?.members[1]).toMatchObject({
     id: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
     source: "provider:vllm",
     model: "product-search",
     category: "embedding",
-  }));
+  });
 });

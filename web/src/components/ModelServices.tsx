@@ -13,7 +13,7 @@ const buttonClass = "rounded-lg border border-gray-200 bg-white px-3 py-2 text-x
 const primaryClass = "rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50";
 const policies = ["fixed", "failover", "weighted", "priority_weight"];
 const providerCapabilities = ["chat", "embedding", "image"] as const;
-const blankService = (): ProviderPool => ({ id: "", name: "", model: "", enabled: true, policy: "failover", category: "chat", members: [] });
+const blankService = (): ProviderPool => ({ id: "", name: "", model: "", enabled: true, policy: "weighted", category: "chat", members: [] });
 
 export function ModelServices({ providers, catalogRequest, onCatalogOpened, onChanged }: {
   providers: (ThirdPartyProvider & { builtIn?: boolean })[];
