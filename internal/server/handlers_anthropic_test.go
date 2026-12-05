@@ -1077,3 +1077,83 @@ func TestAnthropicRequestToProxyBodyForwardsDisableParallelToolUse(t *testing.T)
 		})
 	}
 }
+
+func TestAnthropicRequestToProxyBody_OmitsUnsetSamplingParams(t *testing.T) {
+	opts := inference.DefaultOptions()
+
+	t.Run("neither set", func(t *testing.T) {
+		req := api.AnthropicMessageRequest{
+			Model:    "test/model",
+			Messages: []api.AnthropicMessage{{Role: "user", Content: "hi"}},
+		}
+		body, err := anthropicRequestToProxyBody(req, opts, false)
+		if err != nil {
+			t.Fatalf("anthropicRequestToProxyBody returned error: %v", err)
+		}
+		if _, ok := body["temperature"]; ok {
+			t.Fatalf("expected temperature to be omitted when nil, got %v", body["temperature"])
+		}
+		if _, ok := body["top_p"]; ok {
+			t.Fatalf("expected top_p to be omitted when nil, got %v", body["top_p"])
+		}
+	})
+
+	t.Run("only temperature set", func(t *testing.T) {
+		temp := 0.0
+		req := api.AnthropicMessageRequest{
+			Model:       "test/model",
+			Messages:    []api.AnthropicMessage{{Role: "user", Content: "hi"}},
+			Temperature: &temp,
+		}
+		body, err := anthropicRequestToProxyBody(req, opts, false)
+		if err != nil {
+			t.Fatalf("anthropicRequestToProxyBody returned error: %v", err)
+		}
+		if got, ok := body["temperature"]; !ok || got != 0.0 {
+			t.Fatalf("temperature = %v (present=%v), want 0.0", got, ok)
+		}
+		if _, ok := body["top_p"]; ok {
+			t.Fatalf("expected top_p to be omitted when nil, got %v", body["top_p"])
+		}
+	})
+
+	t.Run("only top_p set", func(t *testing.T) {
+		topP := 0.8
+		req := api.AnthropicMessageRequest{
+			Model:    "test/model",
+			Messages: []api.AnthropicMessage{{Role: "user", Content: "hi"}},
+			TopP:     &topP,
+		}
+		body, err := anthropicRequestToProxyBody(req, opts, false)
+		if err != nil {
+			t.Fatalf("anthropicRequestToProxyBody returned error: %v", err)
+		}
+		if _, ok := body["temperature"]; ok {
+			t.Fatalf("expected temperature to be omitted when nil, got %v", body["temperature"])
+		}
+		if got, ok := body["top_p"]; !ok || got != 0.8 {
+			t.Fatalf("top_p = %v (present=%v), want 0.8", got, ok)
+		}
+	})
+
+	t.Run("both set", func(t *testing.T) {
+		temp := 0.5
+		topP := 0.85
+		req := api.AnthropicMessageRequest{
+			Model:       "test/model",
+			Messages:    []api.AnthropicMessage{{Role: "user", Content: "hi"}},
+			Temperature: &temp,
+			TopP:        &topP,
+		}
+		body, err := anthropicRequestToProxyBody(req, opts, false)
+		if err != nil {
+			t.Fatalf("anthropicRequestToProxyBody returned error: %v", err)
+		}
+		if got, ok := body["temperature"]; !ok || got != 0.5 {
+			t.Fatalf("temperature = %v (present=%v), want 0.5", got, ok)
+		}
+		if got, ok := body["top_p"]; !ok || got != 0.85 {
+			t.Fatalf("top_p = %v (present=%v), want 0.85", got, ok)
+		}
+	})
+}
