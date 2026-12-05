@@ -283,6 +283,61 @@ func TestOpenAIChatResponseToOllama_PreservesReasoningFields(t *testing.T) {
 			t.Fatalf("Reasoning = %q, want %q", got.Message.Reasoning, "generic reasoning")
 		}
 	})
+
+	t.Run("reasoning duplicating content is dropped", func(t *testing.T) {
+		resp := api.OpenAIChatResponse{
+			Choices: []api.OpenAIChoice{
+				{
+					Message: &api.Message{
+						Role:             "assistant",
+						Content:          "same text",
+						ReasoningContent: "same text",
+						Reasoning:        "same text",
+					},
+				},
+			},
+		}
+
+		got, err := openAIChatResponseToOllama("Qwen/Qwen3-8B", resp)
+		if err != nil {
+			t.Fatalf("openAIChatResponseToOllama returned error: %v", err)
+		}
+		if got.Message.Content != "same text" {
+			t.Fatalf("Content = %v, want %q", got.Message.Content, "same text")
+		}
+		if got.Message.ReasoningContent != "" {
+			t.Fatalf("ReasoningContent = %q, want empty when it duplicates content", got.Message.ReasoningContent)
+		}
+		if got.Message.Reasoning != "" {
+			t.Fatalf("Reasoning = %q, want empty when it duplicates content", got.Message.Reasoning)
+		}
+	})
+
+	t.Run("identical reasoning fields prefer reasoning_content", func(t *testing.T) {
+		resp := api.OpenAIChatResponse{
+			Choices: []api.OpenAIChoice{
+				{
+					Message: &api.Message{
+						Role:             "assistant",
+						Content:          "answer",
+						ReasoningContent: "shared reasoning",
+						Reasoning:        "shared reasoning",
+					},
+				},
+			},
+		}
+
+		got, err := openAIChatResponseToOllama("Qwen/Qwen3-8B", resp)
+		if err != nil {
+			t.Fatalf("openAIChatResponseToOllama returned error: %v", err)
+		}
+		if got.Message.ReasoningContent != "shared reasoning" {
+			t.Fatalf("ReasoningContent = %q, want %q", got.Message.ReasoningContent, "shared reasoning")
+		}
+		if got.Message.Reasoning != "" {
+			t.Fatalf("Reasoning = %q, want empty when it duplicates reasoning_content", got.Message.Reasoning)
+		}
+	})
 }
 
 func TestHandleChatWithTools_StreamEmitsReasoningOnlyChunk(t *testing.T) {

@@ -440,10 +440,16 @@ func openAIChatResponseToOllama(model string, resp api.OpenAIChatResponse) (api.
 	if msg.Thinking != "" {
 		out.Thinking = msg.Thinking
 	}
-	if msg.ReasoningContent != "" {
+	// Some llama-server builds echo the same text in content and in the
+	// reasoning fields (see handleNonStream in internal/inference/llama.go).
+	// Drop reasoning that duplicates content, and prefer reasoning_content
+	// when both reasoning fields carry the same text, so clients never see
+	// it twice.
+	text := contentAsString(msg.Content)
+	if msg.ReasoningContent != "" && msg.ReasoningContent != text {
 		out.ReasoningContent = msg.ReasoningContent
 	}
-	if msg.Reasoning != "" {
+	if msg.Reasoning != "" && msg.Reasoning != text && msg.Reasoning != out.ReasoningContent {
 		out.Reasoning = msg.Reasoning
 	}
 	if len(msg.ToolCalls) > 0 {
