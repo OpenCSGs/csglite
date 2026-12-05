@@ -175,7 +175,7 @@ func TestCLIPublishService(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		if r.Method != "POST" || r.URL.Path != "/api/provider-pools" || req.Name != "lab" || req.Model != "lab" || req.Policy != "failover" || req.Category != "chat" || len(req.Members) != 2 {
+		if r.Method != "POST" || r.URL.Path != "/api/provider-pools" || req.Name != "lab" || req.Model != "lab" || req.Policy != "weighted" || req.Category != "chat" || len(req.Members) != 2 {
 			t.Errorf("request %s %+v", r.URL, req)
 			return
 		}

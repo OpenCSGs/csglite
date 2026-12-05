@@ -1,6 +1,6 @@
 # 网关模型服务
 
-先运行 `csghub-lite start`。发布服务时选择对调用方公开的模型名，使用 `--member 来源=模型ID` 绑定实际提供推理的模型。默认策略为 `failover`，按成员指定顺序故障转移。其他策略包括单成员的 `fixed` 和按权重分配的 `weighted`。
+先运行 `csghub-lite start`。发布服务时选择对调用方公开的模型名，使用 `--member 来源=模型ID` 绑定实际提供推理的模型。默认策略为加权分流（`weighted`），新会话按权重分配，已有会话优先沿用上次成功的来源。可用 `--policy failover` 按成员指定顺序故障切换，或用 `--policy fixed` 固定为单个来源。
 
 ```sh
 csghub-lite gateway publish lab-chat --member local=org/chat --member cloud=org/chat

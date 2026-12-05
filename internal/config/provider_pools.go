@@ -17,6 +17,9 @@ const (
 	ProviderPoolPolicyFixed          = "fixed"
 	ProviderPoolPolicyFailover       = "failover"
 	ProviderPoolPolicyWeighted       = "weighted"
+
+	// DefaultProviderPoolPolicy applies when creating a model service.
+	DefaultProviderPoolPolicy = ProviderPoolPolicyWeighted
 )
 
 // ProviderPool exposes one public model ID and routes it to member models.

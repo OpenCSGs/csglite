@@ -13292,7 +13292,6 @@
               "failover",
               "weighted"
             ],
-            "default": "priority_weight",
             "description": "fixed: exactly one source, no fallback. failover: ascending priority with eligible retries. weighted: weighted new conversations with affinity and fallback. priority_weight preserves legacy priority groups and weights. Streaming responses never switch after content starts."
           },
           "members": {
@@ -13407,7 +13406,7 @@
               "failover",
               "weighted"
             ],
-            "default": "priority_weight",
+            "default": "weighted",
             "description": "fixed: exactly one source, no fallback. failover: ascending priority with eligible retries. weighted: weighted new conversations with affinity and fallback. priority_weight preserves legacy priority groups and weights. Streaming responses never switch after content starts."
           },
           "members": {
@@ -13453,8 +13452,7 @@
               "failover",
               "weighted"
             ],
-            "default": "priority_weight",
-            "description": "fixed: exactly one source, no fallback. failover: ascending priority with eligible retries. weighted: weighted new conversations with affinity and fallback. priority_weight preserves legacy priority groups and weights. Streaming responses never switch after content starts."
+            "description": "Omit to retain the current policy. fixed: exactly one source, no fallback. failover: ascending priority with eligible retries. weighted: weighted new conversations with affinity and fallback. priority_weight preserves legacy priority groups and weights. Streaming responses never switch after content starts."
           },
           "members": {
             "type": "array",

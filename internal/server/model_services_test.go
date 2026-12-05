@@ -87,8 +87,30 @@ func TestModelServiceSameNamesAndProviderLifecycle(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("orphan binding blocked disabling service: %d %s", w.Code, w.Body.String())
 	}
-	if len(config.GetProviderPools()[0].Members) != 2 {
+	saved := config.GetProviderPools()[0]
+	if len(saved.Members) != 2 {
 		t.Fatal("disable removed source bindings")
+	}
+	if saved.Policy != config.ProviderPoolPolicyFailover {
+		t.Fatalf("updating without a policy replaced the failover policy with %q", saved.Policy)
+	}
+}
+
+func TestModelServiceCreateDefaultsToWeighted(t *testing.T) {
+	s := newTestServer(t)
+	req := httptest.NewRequest(http.MethodPost, "/api/provider-pools", strings.NewReader(
+		`{"name":"Shared model","model":"shared","members":[{"id":"a","source":"local","model":"m"},{"id":"b","source":"cloud","model":"m"}]}`))
+	w := httptest.NewRecorder()
+	s.handleProviderPoolCreate(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", w.Code, w.Body.String())
+	}
+	var service api.ProviderPool
+	if err := json.Unmarshal(w.Body.Bytes(), &service); err != nil {
+		t.Fatal(err)
+	}
+	if service.Policy != config.ProviderPoolPolicyWeighted || config.GetProviderPools()[0].Policy != config.ProviderPoolPolicyWeighted {
+		t.Fatalf("expected weighted policy in response and storage, got %q and %+v", service.Policy, config.GetProviderPools())
 	}
 }
 
