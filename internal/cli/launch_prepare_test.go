@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/opencsgs/csglite/internal/claudeagent"
 	"github.com/opencsgs/csglite/pkg/api"
 )
 
@@ -638,7 +639,7 @@ func TestCSGClawLaunchSandboxProviderIsPlatformAware(t *testing.T) {
 }
 
 func TestClaudeLaunchSettingsJSONIncludesAcceptEditsMode(t *testing.T) {
-	raw := claudeLaunchSettingsJSON("http://127.0.0.1:11435")
+	raw := claudeagent.LaunchSettingsJSON("http://127.0.0.1:11435")
 
 	var payload struct {
 		Env         map[string]string `json:"env"`
@@ -658,8 +659,8 @@ func TestClaudeLaunchSettingsJSONIncludesAcceptEditsMode(t *testing.T) {
 	if payload.Env["CLAUDE_CODE_AUTO_MODE_SERVER"] != "0" {
 		t.Fatalf("CLAUDE_CODE_AUTO_MODE_SERVER = %q, want 0", payload.Env["CLAUDE_CODE_AUTO_MODE_SERVER"])
 	}
-	if _, ok := payload.Env["ANTHROPIC_AUTH_TOKEN"]; ok {
-		t.Fatalf("ANTHROPIC_AUTH_TOKEN should not be included with ANTHROPIC_API_KEY")
+	if key, ok := payload.Env["ANTHROPIC_API_KEY"]; !ok || key != "" || payload.Env["ANTHROPIC_AUTH_TOKEN"] != claudeagent.ManagedAPIKey {
+		t.Fatal("launch settings must select Bearer and clear any inherited API key")
 	}
 	if payload.Permissions.DefaultMode != "acceptEdits" {
 		t.Fatalf("permissions.defaultMode = %q, want acceptEdits", payload.Permissions.DefaultMode)
@@ -671,6 +672,8 @@ func TestPrepareClaudeLaunchPersistsSettingsEnv(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("CLAUDE_CODE_AUTO_MODE_SERVER", "1")
+	t.Setenv("ANTHROPIC_API_KEY", "inherited-api-key")
+	t.Setenv("ANTHROPIC_AUTH_TOKEN", "inherited-token")
 	binDir := t.TempDir()
 	commandPath := filepath.Join(binDir, "claude")
 	content := "#!/bin/sh\nexit 0\n"
@@ -695,6 +698,12 @@ func TestPrepareClaudeLaunchPersistsSettingsEnv(t *testing.T) {
 		t.Fatal("Claude launch did not override the inherited server-side classifier setting")
 	}
 
+	if slices.Contains(prepared.Env, "ANTHROPIC_API_KEY=inherited-api-key") ||
+		slices.Contains(prepared.Env, "ANTHROPIC_AUTH_TOKEN=inherited-token") ||
+		!slices.Contains(prepared.Env, "ANTHROPIC_AUTH_TOKEN="+claudeagent.ManagedAPIKey) {
+		t.Fatal("Claude child process did not use the gateway credential")
+	}
+
 	data, err := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
 	if err != nil {
 		t.Fatalf("read settings: %v", err)
@@ -712,8 +721,8 @@ func TestPrepareClaudeLaunchPersistsSettingsEnv(t *testing.T) {
 	if settings.Model != "glm-5(infini-ai)" {
 		t.Fatalf("model = %q, want glm-5(infini-ai)", settings.Model)
 	}
-	if settings.Env["ANTHROPIC_API_KEY"] != "csghub-lite" {
-		t.Fatalf("ANTHROPIC_API_KEY = %q, want csghub-lite", settings.Env["ANTHROPIC_API_KEY"])
+	if settings.Env["ANTHROPIC_AUTH_TOKEN"] != claudeagent.ManagedAPIKey {
+		t.Fatalf("ANTHROPIC_AUTH_TOKEN = %q, want Lite gateway token", settings.Env["ANTHROPIC_AUTH_TOKEN"])
 	}
 	if settings.Env["CLAUDE_CODE_ATTRIBUTION_HEADER"] != "0" {
 		t.Fatalf("CLAUDE_CODE_ATTRIBUTION_HEADER = %q, want 0", settings.Env["CLAUDE_CODE_ATTRIBUTION_HEADER"])
@@ -721,8 +730,8 @@ func TestPrepareClaudeLaunchPersistsSettingsEnv(t *testing.T) {
 	if settings.Env["CLAUDE_CODE_AUTO_MODE_SERVER"] != "0" {
 		t.Fatalf("CLAUDE_CODE_AUTO_MODE_SERVER = %q, want 0", settings.Env["CLAUDE_CODE_AUTO_MODE_SERVER"])
 	}
-	if _, ok := settings.Env["ANTHROPIC_AUTH_TOKEN"]; ok {
-		t.Fatalf("ANTHROPIC_AUTH_TOKEN should not be persisted")
+	if _, ok := settings.Env["ANTHROPIC_API_KEY"]; ok {
+		t.Fatal("ANTHROPIC_API_KEY should not be persisted")
 	}
 
 	claudeJSON := filepath.Join(home, ".claude.json")

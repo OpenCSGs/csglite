@@ -272,21 +272,14 @@ func prepareClaudeLaunch(target launchTarget, serverURL, modelID string, userArg
 	if err != nil {
 		return preparedLaunch{}, fmt.Errorf("%s is installed, but the launch command was not found on PATH", target.DisplayName)
 	}
-	if err := claudeagent.SyncConfig(serverURL, "csghub-lite", modelID); err != nil {
+	if err := claudeagent.SyncConfig(serverURL, claudeagent.ManagedAPIKey, modelID); err != nil {
 		return preparedLaunch{}, fmt.Errorf("syncing Claude Code settings: %w", err)
 	}
 
 	args := append([]string{}, userArgs...)
 	args = prependArgsIfMissing(args, []string{"--model", modelID}, "--model", "-m")
-	args = prependArgsIfMissing(args, []string{"--settings", claudeLaunchSettingsJSON(serverURL)}, "--settings")
-	env := envWithOverridesAndUnset(map[string]string{
-		"ANTHROPIC_BASE_URL":             serverURL,
-		"ANTHROPIC_API_KEY":              "csghub-lite",
-		"CLAUDE_API_BASE_URL":            serverURL,
-		"CLAUDE_API_KEY":                 "csghub-lite",
-		"CLAUDE_CODE_ATTRIBUTION_HEADER": "0",
-		"CLAUDE_CODE_AUTO_MODE_SERVER":   "0",
-	}, "ANTHROPIC_AUTH_TOKEN")
+	args = prependArgsIfMissing(args, []string{"--settings", claudeagent.LaunchSettingsJSON(serverURL)}, "--settings")
+	env := envWithOverridesAndUnset(claudeagent.GatewayEnv(serverURL, claudeagent.ManagedAPIKey), "ANTHROPIC_API_KEY")
 	return preparedLaunch{Binary: binary, Args: args, Env: env}, nil
 }
 
@@ -541,27 +534,6 @@ func envWithOverridesAndUnset(overrides map[string]string, unsetKeys ...string) 
 		}
 	}
 	return env
-}
-
-func claudeLaunchSettingsJSON(serverURL string) string {
-	payload := map[string]interface{}{
-		"env": map[string]string{
-			"ANTHROPIC_BASE_URL":             serverURL,
-			"ANTHROPIC_API_KEY":              "csghub-lite",
-			"CLAUDE_API_BASE_URL":            serverURL,
-			"CLAUDE_API_KEY":                 "csghub-lite",
-			"CLAUDE_CODE_ATTRIBUTION_HEADER": "0",
-			"CLAUDE_CODE_AUTO_MODE_SERVER":   "0",
-		},
-		"permissions": map[string]string{
-			"defaultMode": "acceptEdits",
-		},
-	}
-	data, err := json.Marshal(payload)
-	if err != nil {
-		return `{"env":{}}`
-	}
-	return string(data)
 }
 
 func writeOpenCodeLaunchConfig(serverURL, modelID string) (string, error) {

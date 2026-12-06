@@ -26,6 +26,11 @@ func TestMatchesManagedProviderConfigDataIgnoresUnrelatedSettings(t *testing.T) 
 	if !MatchesManagedProviderConfigData(data, "http://127.0.0.1:11435/providers/csghub/", ManagedAPIKey) {
 		t.Fatal("unrelated Claude Code settings caused managed provider mismatch")
 	}
+	bearer := []byte(strings.Replace(string(data), `"ANTHROPIC_API_KEY"`, `"ANTHROPIC_AUTH_TOKEN"`, 1))
+	if !IsManagedConfigData(bearer) || !MatchesManagedProviderConfigData(bearer, "http://127.0.0.1:11435/providers/csghub", ManagedAPIKey) {
+		t.Fatal("managed Bearer configuration was not recognized")
+	}
+
 	tampered := strings.Replace(string(data), "/providers/csghub", "/providers/other", 1)
 	if MatchesManagedProviderConfigData([]byte(tampered), "http://127.0.0.1:11435/providers/csghub", ManagedAPIKey) {
 		t.Fatal("changed provider base URL was accepted")
@@ -62,7 +67,7 @@ func TestRestoreNativeConfigDataPreservesUnrelatedChanges(t *testing.T) {
   "statusLine": {"type": "command", "command": "status"},
   "env": {
     "ANTHROPIC_BASE_URL": "http://127.0.0.1:11435/providers/csghub",
-    "ANTHROPIC_API_KEY": "csghub-lite",
+    "ANTHROPIC_AUTH_TOKEN": "csghub-lite",
     "CLAUDE_API_BASE_URL": "http://127.0.0.1:11435/providers/csghub",
     "CLAUDE_API_KEY": "csghub-lite",
     "CLAUDE_CODE_ATTRIBUTION_HEADER": "0",
@@ -166,8 +171,8 @@ func TestSyncConfigWritesEnvSettings(t *testing.T) {
 	if settings.Model != "glm-5(infini-ai)" {
 		t.Fatalf("model = %q, want glm-5(infini-ai)", settings.Model)
 	}
-	if settings.Env["ANTHROPIC_API_KEY"] != "test-token" {
-		t.Fatalf("ANTHROPIC_API_KEY = %q, want test-token", settings.Env["ANTHROPIC_API_KEY"])
+	if settings.Env["ANTHROPIC_AUTH_TOKEN"] != "test-token" {
+		t.Fatalf("ANTHROPIC_AUTH_TOKEN = %q, want test-token", settings.Env["ANTHROPIC_AUTH_TOKEN"])
 	}
 	if settings.Env["CLAUDE_API_BASE_URL"] != "http://127.0.0.1:11435" {
 		t.Fatalf("CLAUDE_API_BASE_URL = %q, want http://127.0.0.1:11435", settings.Env["CLAUDE_API_BASE_URL"])
@@ -178,8 +183,8 @@ func TestSyncConfigWritesEnvSettings(t *testing.T) {
 	if settings.Env["CLAUDE_CODE_AUTO_MODE_SERVER"] != "0" {
 		t.Fatalf("CLAUDE_CODE_AUTO_MODE_SERVER = %q, want 0", settings.Env["CLAUDE_CODE_AUTO_MODE_SERVER"])
 	}
-	if _, ok := settings.Env["ANTHROPIC_AUTH_TOKEN"]; ok {
-		t.Fatalf("ANTHROPIC_AUTH_TOKEN should not be written with ANTHROPIC_API_KEY")
+	if _, ok := settings.Env["ANTHROPIC_API_KEY"]; ok {
+		t.Fatal("managed settings still request API-key approval")
 	}
 
 	claudeJSON := filepath.Join(home, ".claude.json")
@@ -238,7 +243,7 @@ func TestSyncConfigPreservesExistingSettings(t *testing.T) {
 	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
 		t.Fatalf("mkdir claude dir: %v", err)
 	}
-	existing := `{"theme": "dark", "env": {"OTHER_VAR": "other-value", "ANTHROPIC_AUTH_TOKEN": "old-token"}}`
+	existing := `{"theme": "dark", "env": {"OTHER_VAR": "other-value", "ANTHROPIC_API_KEY": "csghub-lite", "ANTHROPIC_AUTH_TOKEN": "old-token"}}`
 	if err := os.WriteFile(filepath.Join(claudeDir, "settings.json"), []byte(existing), 0o644); err != nil {
 		t.Fatalf("write existing settings: %v", err)
 	}
@@ -274,7 +279,10 @@ func TestSyncConfigPreservesExistingSettings(t *testing.T) {
 	if settings.Env["ANTHROPIC_BASE_URL"] != "http://127.0.0.1:11435" {
 		t.Fatalf("ANTHROPIC_BASE_URL = %q, want http://127.0.0.1:11435", settings.Env["ANTHROPIC_BASE_URL"])
 	}
-	if _, ok := settings.Env["ANTHROPIC_AUTH_TOKEN"]; ok {
-		t.Fatalf("ANTHROPIC_AUTH_TOKEN should be removed from existing settings")
+	if _, ok := settings.Env["ANTHROPIC_API_KEY"]; ok {
+		t.Fatal("legacy API key should be removed from existing settings")
+	}
+	if settings.Env["ANTHROPIC_AUTH_TOKEN"] != "test-token" {
+		t.Fatal("existing settings did not switch to the gateway token")
 	}
 }

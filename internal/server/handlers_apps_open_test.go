@@ -1515,6 +1515,7 @@ func TestPrepareAIAppShellLaunchSetsTerminalEnvForClaudeCode(t *testing.T) {
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("NO_COLOR", "1")
 	t.Setenv("ANTHROPIC_AUTH_TOKEN", "old-token")
+	t.Setenv("ANTHROPIC_API_KEY", "old-api-key")
 	t.Setenv("CLAUDE_CODE_AUTO_MODE_SERVER", "1")
 
 	s := newTestServerWithConfig(t, &config.Config{
@@ -1541,6 +1542,7 @@ func TestPrepareAIAppShellLaunchSetsTerminalEnvForClaudeCode(t *testing.T) {
 		"CLICOLOR":                     "1",
 		"TERM_PROGRAM":                 "csghub-lite",
 		"CLAUDE_API_KEY":               "csghub-lite",
+		"ANTHROPIC_AUTH_TOKEN":         claudeagent.ManagedAPIKey,
 		"CLAUDE_CODE_AUTO_MODE_SERVER": "0",
 	} {
 		if got := envValue(prepared.Env, key); got != want {
@@ -1550,8 +1552,8 @@ func TestPrepareAIAppShellLaunchSetsTerminalEnvForClaudeCode(t *testing.T) {
 	if envHasKey(prepared.Env, "NO_COLOR") {
 		t.Fatalf("NO_COLOR should be removed from web shell environment: %#v", prepared.Env)
 	}
-	if envHasKey(prepared.Env, "ANTHROPIC_AUTH_TOKEN") {
-		t.Fatalf("ANTHROPIC_AUTH_TOKEN should be removed from web shell environment: %#v", prepared.Env)
+	if envHasKey(prepared.Env, "ANTHROPIC_API_KEY") {
+		t.Fatal("ANTHROPIC_API_KEY should be removed from web shell environment")
 	}
 
 	settingsJSON := argValue(prepared.Args, "--settings")
@@ -1573,8 +1575,8 @@ func TestPrepareAIAppShellLaunchSetsTerminalEnvForClaudeCode(t *testing.T) {
 	if payload.Env["CLAUDE_CODE_AUTO_MODE_SERVER"] != "0" {
 		t.Fatalf("CLAUDE_CODE_AUTO_MODE_SERVER = %q, want 0", payload.Env["CLAUDE_CODE_AUTO_MODE_SERVER"])
 	}
-	if _, ok := payload.Env["ANTHROPIC_AUTH_TOKEN"]; ok {
-		t.Fatalf("ANTHROPIC_AUTH_TOKEN should not be included in settings json")
+	if key, ok := payload.Env["ANTHROPIC_API_KEY"]; !ok || key != "" || payload.Env["ANTHROPIC_AUTH_TOKEN"] != claudeagent.ManagedAPIKey {
+		t.Fatal("launch settings must select Bearer and clear any inherited API key")
 	}
 }
 
