@@ -12,7 +12,7 @@ func TestGenerateRequest_Serialization(t *testing.T) {
 		Prompt: "Hello, world!",
 		Stream: &stream,
 		Options: &ModelOptions{
-			Temperature: 0.8,
+			Temperature: func() *float64 { v := 0.8; return &v }(),
 			MaxTokens:   100,
 		},
 	}
@@ -36,8 +36,8 @@ func TestGenerateRequest_Serialization(t *testing.T) {
 	if decoded.Stream == nil || *decoded.Stream != true {
 		t.Error("Stream should be true")
 	}
-	if decoded.Options.Temperature != 0.8 {
-		t.Errorf("Temperature = %f, want 0.8", decoded.Options.Temperature)
+	if decoded.Options.Temperature == nil || *decoded.Options.Temperature != 0.8 {
+		t.Errorf("Temperature = %v, want 0.8", decoded.Options.Temperature)
 	}
 }
 

@@ -867,11 +867,11 @@ func (s *Server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 	requestedDType := ""
 	var speculativeOptions *api.SpeculativeOptions
 	if req.Options != nil {
-		if req.Options.Temperature > 0 {
-			opts.Temperature = req.Options.Temperature
+		if req.Options.Temperature != nil {
+			opts.Temperature = *req.Options.Temperature
 		}
-		if req.Options.TopP > 0 {
-			opts.TopP = req.Options.TopP
+		if req.Options.TopP != nil {
+			opts.TopP = *req.Options.TopP
 		}
 		if req.Options.TopK > 0 {
 			opts.TopK = req.Options.TopK
@@ -1011,11 +1011,11 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	requestedDType := ""
 	var speculativeOptions *api.SpeculativeOptions
 	if req.Options != nil {
-		if req.Options.Temperature > 0 {
-			opts.Temperature = req.Options.Temperature
+		if req.Options.Temperature != nil {
+			opts.Temperature = *req.Options.Temperature
 		}
-		if req.Options.TopP > 0 {
-			opts.TopP = req.Options.TopP
+		if req.Options.TopP != nil {
+			opts.TopP = *req.Options.TopP
 		}
 		if req.Options.TopK > 0 {
 			opts.TopK = req.Options.TopK
