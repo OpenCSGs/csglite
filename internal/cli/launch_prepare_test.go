@@ -863,3 +863,34 @@ func containsAll(items, want []string) bool {
 	}
 	return true
 }
+func TestKimiLaunchModelSourcesGroupsByScopedSource(t *testing.T) {
+	models := []api.ModelInfo{
+		{Model: "Qwen3-0.6B", Source: "local"},
+		{Model: "glm-5", Source: "cloud"},
+		{Model: "kimi-k3", Source: "cloud"},
+		{Model: "deepseek-flash", Source: "provider:54e860342a510a15"},
+		{Model: "deepseek-flash", Source: "pool:ca1058e6a892d14e"},
+	}
+
+	groups := kimiLaunchModelSources("http://127.0.0.1:11435/ai-gateway/providers/csghub", models)
+	want := []struct {
+		source  string
+		baseURL string
+		models  int
+	}{
+		{"local", "http://127.0.0.1:11435/ai-gateway/providers/local", 1},
+		{"cloud", "http://127.0.0.1:11435/ai-gateway/providers/csghub", 2},
+		{"provider:54e860342a510a15", "http://127.0.0.1:11435/ai-gateway/providers/54e860342a510a15", 1},
+		{"pool:ca1058e6a892d14e", "http://127.0.0.1:11435/ai-gateway", 1},
+	}
+	if len(groups) != len(want) {
+		t.Fatalf("group count = %d, want %d: %#v", len(groups), len(want), groups)
+	}
+	for i, expected := range want {
+		if groups[i].Source != expected.source ||
+			groups[i].BaseURL != expected.baseURL ||
+			len(groups[i].Models) != expected.models {
+			t.Fatalf("group %d = %#v, want source=%q base=%q models=%d", i, groups[i], expected.source, expected.baseURL, expected.models)
+		}
+	}
+}

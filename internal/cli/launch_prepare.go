@@ -371,7 +371,7 @@ func prepareKimiCodeLaunch(target launchTarget, serverURL, modelID string, userA
 	if err != nil {
 		return preparedLaunch{}, err
 	}
-	if err := kimiagent.SyncConfig(serverURL, openClawProviderAPIKey(config.Get().Token), modelID, models); err != nil {
+	if err := kimiagent.SyncConfig(kimiLaunchModelSources(serverURL, models), openClawProviderAPIKey(config.Get().Token), modelID); err != nil {
 		return preparedLaunch{}, err
 	}
 
@@ -380,6 +380,34 @@ func prepareKimiCodeLaunch(target launchTarget, serverURL, modelID string, userA
 	args = prependArgsIfMissing(args, []string{"--model", modelAlias}, "--model", "-m")
 	env := envWithOverrides(nil)
 	return preparedLaunch{Binary: binary, Args: args, Env: env}, nil
+}
+
+// kimiLaunchModelSources groups the launch catalog by source and resolves each
+// source's scoped base URL, so the generated Kimi config keeps every source
+// switchable instead of listing models the scoped URL cannot serve.
+func kimiLaunchModelSources(serverURL string, models []api.ModelInfo) []kimiagent.ModelSource {
+	baseURL := unscopedLaunchServerURL(serverURL)
+	groups := make([]kimiagent.ModelSource, 0, 4)
+	index := make(map[string]int, 4)
+	for _, item := range models {
+		modelID := strings.TrimSpace(item.Model)
+		if modelID == "" {
+			continue
+		}
+		source := strings.TrimSpace(item.Source)
+		position, ok := index[source]
+		if !ok {
+			scoped, err := launchProviderScopedBaseURL(baseURL, source)
+			if err != nil {
+				continue
+			}
+			position = len(groups)
+			index[source] = position
+			groups = append(groups, kimiagent.ModelSource{Source: source, BaseURL: scoped})
+		}
+		groups[position].Models = append(groups[position].Models, item)
+	}
+	return groups
 }
 
 func prepareDshLaunch(target launchTarget, serverURL, modelID string, userArgs []string) (preparedLaunch, error) {
