@@ -21,6 +21,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/opencsgs/csglite/internal/apps"
+	"github.com/opencsgs/csglite/internal/claudeagent"
 	"github.com/opencsgs/csglite/internal/codexagent"
 	"github.com/opencsgs/csglite/internal/config"
 	"github.com/opencsgs/csglite/internal/kimiagent"
@@ -1009,16 +1010,11 @@ func (s *Server) prepareAIAppShellLaunch(target aiAppOpenTarget, modelID, modelS
 			Binary: binary,
 			Args: []string{
 				"--model", modelID,
-				"--settings", claudeLaunchSettingsJSON(serverURL),
+				"--settings", claudeagent.LaunchSettingsJSON(serverURL),
 			},
-			Env: envWithOverridesAndUnset(aiAppShellEnvOverrides(map[string]string{
-				"ANTHROPIC_BASE_URL":             serverURL,
-				"ANTHROPIC_API_KEY":              "csghub-lite",
-				"CLAUDE_API_BASE_URL":            serverURL,
-				"CLAUDE_API_KEY":                 "csghub-lite",
-				"CLAUDE_CODE_ATTRIBUTION_HEADER": "0",
-				"CLAUDE_CODE_AUTO_MODE_SERVER":   "0",
-			}), "NO_COLOR", "ANTHROPIC_AUTH_TOKEN"),
+			Env: envWithOverridesAndUnset(aiAppShellEnvOverrides(
+				claudeagent.GatewayEnv(serverURL, claudeagent.ManagedAPIKey),
+			), "NO_COLOR", "ANTHROPIC_API_KEY"),
 			Dir: workingDir,
 		}, nil
 	case "open-code":
@@ -1156,27 +1152,6 @@ func normalizeAIAppWorkDir(requested string) (string, error) {
 		return "", fmt.Errorf("project directory %q is not a directory", requested)
 	}
 	return requested, nil
-}
-
-func claudeLaunchSettingsJSON(serverURL string) string {
-	payload := map[string]interface{}{
-		"env": map[string]string{
-			"ANTHROPIC_BASE_URL":             serverURL,
-			"ANTHROPIC_API_KEY":              "csghub-lite",
-			"CLAUDE_API_BASE_URL":            serverURL,
-			"CLAUDE_API_KEY":                 "csghub-lite",
-			"CLAUDE_CODE_ATTRIBUTION_HEADER": "0",
-			"CLAUDE_CODE_AUTO_MODE_SERVER":   "0",
-		},
-		"permissions": map[string]string{
-			"defaultMode": "acceptEdits",
-		},
-	}
-	data, err := json.Marshal(payload)
-	if err != nil {
-		return `{"env":{}}`
-	}
-	return string(data)
 }
 
 func writeOpenCodeWebLaunchConfig(serverURL, defaultModel string, modelIDs []string) (string, error) {

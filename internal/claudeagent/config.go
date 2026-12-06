@@ -38,15 +38,10 @@ func SyncConfig(serverURL, apiKey, modelID string) error {
 			doc["model"] = modelID
 		}
 		env := ensureObject(doc, "env")
-		env["ANTHROPIC_BASE_URL"] = strings.TrimRight(serverURL, "/")
-		env["ANTHROPIC_API_KEY"] = strings.TrimSpace(apiKey)
-		delete(env, "ANTHROPIC_AUTH_TOKEN")
-		env["CLAUDE_API_BASE_URL"] = strings.TrimRight(serverURL, "/")
-		env["CLAUDE_API_KEY"] = strings.TrimSpace(apiKey)
-		env["CLAUDE_CODE_ATTRIBUTION_HEADER"] = "0"
-		// Local and translated model APIs do not provide Anthropic's server-side
-		// classifier. Keep auto mode's client-side checks without the billing notice.
-		env["CLAUDE_CODE_AUTO_MODE_SERVER"] = "0"
+		for key, value := range GatewayEnv(serverURL, apiKey) {
+			env[key] = value
+		}
+		delete(env, "ANTHROPIC_API_KEY")
 	}); err != nil {
 		return err
 	}
@@ -58,6 +53,32 @@ func SyncConfig(serverURL, apiKey, modelID string) error {
 	return syncClaudeDotJSONOnboardingComplete()
 }
 
+// GatewayEnv configures Claude Code to authenticate to Lite with a Bearer token.
+func GatewayEnv(serverURL, token string) map[string]string {
+	baseURL := strings.TrimRight(serverURL, "/")
+	token = strings.TrimSpace(token)
+	return map[string]string{
+		"ANTHROPIC_BASE_URL":             baseURL,
+		"ANTHROPIC_AUTH_TOKEN":           token,
+		"CLAUDE_API_BASE_URL":            baseURL,
+		"CLAUDE_API_KEY":                 token,
+		"CLAUDE_CODE_ATTRIBUTION_HEADER": "0",
+		// Keep the auto mode client-side checks for gateways without the hosted classifier.
+		"CLAUDE_CODE_AUTO_MODE_SERVER": "0",
+	}
+}
+
+// LaunchSettingsJSON also clears any API key inherited from a settings file.
+func LaunchSettingsJSON(serverURL string) string {
+	env := GatewayEnv(serverURL, ManagedAPIKey)
+	env["ANTHROPIC_API_KEY"] = ""
+	payload, _ := json.Marshal(map[string]map[string]string{
+		"env":         env,
+		"permissions": {"defaultMode": "acceptEdits"},
+	})
+	return string(payload)
+}
+
 func IsManagedConfigData(data []byte) bool {
 	if len(data) == 0 {
 		return false
@@ -67,7 +88,8 @@ func IsManagedConfigData(data []byte) bool {
 		return false
 	}
 	env, _ := doc["env"].(map[string]interface{})
-	return envString(env, "ANTHROPIC_API_KEY") == ManagedAPIKey ||
+	return envString(env, "ANTHROPIC_AUTH_TOKEN") == ManagedAPIKey ||
+		envString(env, "ANTHROPIC_API_KEY") == ManagedAPIKey ||
 		envString(env, "CLAUDE_API_KEY") == ManagedAPIKey
 }
 
@@ -83,12 +105,14 @@ func MatchesManagedProviderConfigData(data []byte, serverURL, apiKey string) boo
 	env, _ := doc["env"].(map[string]interface{})
 	baseURL := strings.TrimRight(strings.TrimSpace(serverURL), "/")
 	apiKey = strings.TrimSpace(apiKey)
+	bearer := envString(env, "ANTHROPIC_AUTH_TOKEN")
+	legacyKey := envString(env, "ANTHROPIC_API_KEY")
+	matchesCredential := (bearer == apiKey && legacyKey == "") || (bearer == "" && legacyKey == apiKey)
 	return envString(env, "ANTHROPIC_BASE_URL") == baseURL &&
-		envString(env, "ANTHROPIC_API_KEY") == apiKey &&
 		envString(env, "CLAUDE_API_BASE_URL") == baseURL &&
 		envString(env, "CLAUDE_API_KEY") == apiKey &&
 		envString(env, "CLAUDE_CODE_ATTRIBUTION_HEADER") == "0" &&
-		envString(env, "ANTHROPIC_AUTH_TOKEN") == ""
+		matchesCredential
 }
 
 // RestoreNativeConfigData restores only the Claude Code fields managed by
