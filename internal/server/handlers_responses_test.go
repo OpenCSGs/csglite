@@ -289,3 +289,24 @@ func TestResponsesInputPreservesInputImageParts(t *testing.T) {
 		t.Fatalf("text-only inference content = %#v, want plain string", messages[1].Content)
 	}
 }
+
+func TestResponsesOutputFromOpenAIChatResponseUsesReasoningField(t *testing.T) {
+	resp := api.OpenAIChatResponse{
+		Choices: []api.OpenAIChoice{{
+			Message: &api.Message{
+				Role:      "assistant",
+				Content:   "visible answer",
+				Reasoning: "hidden reasoning",
+			},
+		}},
+	}
+
+	output, _ := responsesOutputFromOpenAIChatResponse(resp)
+	if len(output) != 2 {
+		t.Fatalf("len(output) = %d, want reasoning and message items", len(output))
+	}
+	reasoning, ok := output[0].(map[string]interface{})
+	if !ok || reasoning["type"] != "reasoning" || responsesReasoningItemText(reasoning) != "hidden reasoning" {
+		t.Fatalf("reasoning item = %#v, want hidden reasoning", output[0])
+	}
+}

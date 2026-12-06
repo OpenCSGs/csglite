@@ -518,7 +518,7 @@ func streamOpenAIChatAsAnthropic(w http.ResponseWriter, body io.Reader) (promptT
 			return nil
 		}
 		delta := choice.Delta
-		reasoning := delta.ReasoningContent
+		reasoning := openAIMessageReasoning(delta)
 		if reasoning == "" {
 			reasoning = delta.Thinking
 		}
@@ -1316,9 +1316,18 @@ func anthropicContentText(content interface{}) string {
 	}
 }
 
+// openAIMessageReasoning returns the reasoning text of an OpenAI-compatible
+// message. Backends report it either as reasoning_content or as reasoning.
+func openAIMessageReasoning(msg *api.Message) string {
+	if msg.ReasoningContent != "" {
+		return msg.ReasoningContent
+	}
+	return msg.Reasoning
+}
+
 func anthropicContentBlocksFromOpenAIMessage(msg *api.Message) []api.AnthropicContentBlock {
 	blocks := make([]api.AnthropicContentBlock, 0, 2+len(msg.ToolCalls))
-	if reasoning := strings.TrimSpace(msg.ReasoningContent); reasoning != "" {
+	if reasoning := strings.TrimSpace(openAIMessageReasoning(msg)); reasoning != "" {
 		blocks = append(blocks, api.AnthropicContentBlock{
 			Type:     "thinking",
 			Thinking: reasoning,
