@@ -1211,3 +1211,27 @@ func TestHandleAnthropicMessagesProxyStreamsReasoningField(t *testing.T) {
 		t.Fatalf("expected thinking delta from delta.reasoning, got %s", w.Body.String())
 	}
 }
+
+func TestStreamOpenAIChatAsAnthropicPrefersThinkingOverReasoning(t *testing.T) {
+	body := `data: {"choices":[{"index":0,"delta":{"thinking":"from thinking","reasoning":"from reasoning"}}]}` + "\n\ndata: [DONE]\n\n"
+	w := httptest.NewRecorder()
+
+	streamOpenAIChatAsAnthropic(w, strings.NewReader(body))
+
+	got := w.Body.String()
+	if !strings.Contains(got, `"thinking":"from thinking"`) || strings.Contains(got, "from reasoning") {
+		t.Fatalf("expected thinking delta from delta.thinking, got %s", got)
+	}
+}
+
+func TestAnthropicContentBlocksSkipsBlankReasoningContent(t *testing.T) {
+	blocks := anthropicContentBlocksFromOpenAIMessage(&api.Message{
+		Role:             "assistant",
+		ReasoningContent: "\n\n",
+		Reasoning:        "hidden reasoning",
+		Content:          "visible answer",
+	})
+	if len(blocks) != 2 || blocks[0].Type != "thinking" || blocks[0].Thinking != "hidden reasoning" {
+		t.Fatalf("expected thinking block from message.reasoning, got %#v", blocks)
+	}
+}
