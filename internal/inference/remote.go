@@ -119,8 +119,8 @@ func (e *remoteEngine) Chat(ctx context.Context, messages []Message, opts Option
 		Messages: apiMessages,
 		Stream:   &stream,
 		Options: &api.ModelOptions{
-			Temperature: opts.Temperature,
-			TopP:        opts.TopP,
+			Temperature: &opts.Temperature,
+			TopP:        &opts.TopP,
 			TopK:        opts.TopK,
 		},
 	}

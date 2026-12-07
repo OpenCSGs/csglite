@@ -561,8 +561,8 @@ type ModelTokenPrice struct {
 }
 
 type ModelOptions struct {
-	Temperature float64             `json:"temperature,omitempty"`
-	TopP        float64             `json:"top_p,omitempty"`
+	Temperature *float64            `json:"temperature,omitempty"`
+	TopP        *float64            `json:"top_p,omitempty"`
 	TopK        int                 `json:"top_k,omitempty"`
 	MaxTokens   int                 `json:"max_tokens,omitempty"`
 	Seed        int                 `json:"seed,omitempty"`
