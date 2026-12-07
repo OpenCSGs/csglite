@@ -565,7 +565,7 @@ type ModelOptions struct {
 	TopP        float64             `json:"top_p,omitempty"`
 	TopK        int                 `json:"top_k,omitempty"`
 	MaxTokens   int                 `json:"max_tokens,omitempty"`
-	Seed        int                 `json:"seed,omitempty"`
+	Seed        *int                `json:"seed,omitempty"`
 	NumCtx      int                 `json:"num_ctx,omitempty"`
 	NumParallel int                 `json:"num_parallel,omitempty"`
 	NGPULayers  *int                `json:"n_gpu_layers,omitempty"`
