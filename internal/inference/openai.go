@@ -382,7 +382,12 @@ func (e *openAIEngine) handleStreamWithCacheUsage(body io.Reader, onToken TokenC
 		}
 
 		delta := chatResp.Choices[0].Delta
-		if reasoning := openAIContentString(delta.ReasoningContent); reasoning != "" {
+		reasoning := openAIContentString(delta.ReasoningContent)
+		if reasoning == "" {
+			// Some providers stream thinking as delta.reasoning.
+			reasoning = delta.Reasoning
+		}
+		if reasoning != "" {
 			if !reasoningOpen {
 				reasoningOpen = true
 				full.WriteString("<think>")
