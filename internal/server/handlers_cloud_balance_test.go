@@ -10,18 +10,60 @@ import (
 	"github.com/opencsgs/csglite/internal/config"
 )
 
+const balanceUserBody = `{"username":"alice","uuid":"user-1","namespaces":[{"Path":"alice","Type":"user","UUID":"personal-ns-1"}]}`
+
 func TestCloudAccountBalance(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
+		userBody  string
+		balanceID string
 		balance   string
 		status    int
 		available bool
 	}{
-		{"positive", "12345", http.StatusOK, true},
-		{"zero", "0", http.StatusOK, true},
-		{"billing disabled", "", http.StatusNotFound, false},
-		{"billing failure", "", http.StatusBadGateway, false},
-		{"missing balance", "null", http.StatusOK, false},
+		{
+			name:      "positive",
+			userBody:  balanceUserBody,
+			balanceID: "personal-ns-1",
+			balance:   "12345",
+			status:    http.StatusOK,
+			available: true,
+		},
+		{
+			name:      "zero",
+			userBody:  balanceUserBody,
+			balanceID: "personal-ns-1",
+			balance:   "0",
+			status:    http.StatusOK,
+			available: true,
+		},
+		{
+			name:      "billing disabled",
+			userBody:  balanceUserBody,
+			balanceID: "personal-ns-1",
+			status:    http.StatusNotFound,
+		},
+		{
+			name:      "billing failure",
+			userBody:  balanceUserBody,
+			balanceID: "personal-ns-1",
+			status:    http.StatusBadGateway,
+		},
+		{
+			name:      "missing balance",
+			userBody:  balanceUserBody,
+			balanceID: "personal-ns-1",
+			balance:   "null",
+			status:    http.StatusOK,
+		},
+		{
+			name:      "older server without namespaces",
+			userBody:  `{"username":"alice","uuid":"user-1"}`,
+			balanceID: "user-1",
+			balance:   "12345",
+			status:    http.StatusOK,
+			available: true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			balanceRequests := 0
@@ -30,8 +72,8 @@ func TestCloudAccountBalance(t *testing.T) {
 				case "/api/v1/token/current-token":
 					_, _ = w.Write([]byte(`{"data":{"user_name":"alice","user_uuid":"user-1"}}`))
 				case "/api/v1/user/alice":
-					_, _ = w.Write([]byte(`{"data":{"username":"alice","uuid":"user-1"}}`))
-				case "/api/v1/accounting/credit/user-1/balance":
+					_, _ = w.Write([]byte(`{"data":` + tc.userBody + `}`))
+				case "/api/v1/accounting/credit/" + tc.balanceID + "/balance":
 					balanceRequests++
 					if r.Header.Get("Authorization") != "Bearer current-token" {
 						t.Error("balance used a credential other than the current access token")

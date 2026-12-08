@@ -64,6 +64,114 @@ func TestModelDeserialization(t *testing.T) {
 	}
 }
 
+func TestUserPersonalNamespaceUUID(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		user *User
+		want string
+	}{
+		{
+			name: "personal namespace differs from user uuid",
+			user: &User{
+				Username:   "alice",
+				UUID:       "user-1",
+				Namespaces: []Namespace{{Path: "alice", Type: "user", UUID: "personal-ns-1"}},
+			},
+			want: "personal-ns-1",
+		},
+		{
+			name: "personal namespace matches user uuid",
+			user: &User{
+				Username:   "alice",
+				UUID:       "user-1",
+				Namespaces: []Namespace{{Path: "alice", Type: "user", UUID: "user-1"}},
+			},
+			want: "user-1",
+		},
+		{
+			name: "namespace path case differs from username",
+			user: &User{
+				Username:   "AIAllies",
+				UUID:       "user-1",
+				Namespaces: []Namespace{{Path: "aiallies", Type: "user", UUID: "personal-ns-1"}},
+			},
+			want: "personal-ns-1",
+		},
+		{
+			name: "single personal namespace with drifted path",
+			user: &User{
+				Username:   "alice",
+				UUID:       "user-1",
+				Namespaces: []Namespace{{Path: "alice-old", Type: "user", UUID: "personal-ns-1"}},
+			},
+			want: "personal-ns-1",
+		},
+		{
+			name: "multiple personal namespaces without path match",
+			user: &User{
+				Username: "alice",
+				UUID:     "user-1",
+				Namespaces: []Namespace{
+					{Path: "alice-old", Type: "user", UUID: "personal-ns-1"},
+					{Path: "alice-archive", Type: "user", UUID: "personal-ns-2"},
+				},
+			},
+			want: "user-1",
+		},
+		{
+			name: "personal namespace UUID is empty",
+			user: &User{
+				Username:   "alice",
+				UUID:       "user-1",
+				Namespaces: []Namespace{{Path: "alice", Type: "user", UUID: " "}},
+			},
+			want: "user-1",
+		},
+		{
+			name: "organization namespace is not the billing identity",
+			user: &User{
+				Username:   "alice",
+				UUID:       "user-1",
+				Namespaces: []Namespace{{Path: "team", Type: "org", UUID: "org-ns-1"}},
+			},
+			want: "user-1",
+		},
+		{
+			name: "older server omits namespaces",
+			user: &User{Username: "alice", UUID: "user-1"},
+			want: "user-1",
+		},
+		{
+			name: "nil user",
+			user: nil,
+			want: "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.user.PersonalNamespaceUUID(); got != tc.want {
+				t.Fatalf("PersonalNamespaceUUID() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestUserNamespacesDeserialization(t *testing.T) {
+	raw := `{"username":"alice","uuid":"user-1","namespaces":[{"Path":"alice","Type":"user","UUID":"personal-ns-1"},{"Path":"team","Type":"org","UUID":"org-ns-1"}]}`
+	var user User
+	if err := json.Unmarshal([]byte(raw), &user); err != nil {
+		t.Fatalf("Unmarshal error: %v", err)
+	}
+	if len(user.Namespaces) != 2 {
+		t.Fatalf("Namespaces len = %d, want 2", len(user.Namespaces))
+	}
+	if user.Namespaces[0].Path != "alice" || user.Namespaces[0].Type != "user" || user.Namespaces[0].UUID != "personal-ns-1" {
+		t.Fatalf("unexpected personal namespace: %+v", user.Namespaces[0])
+	}
+	if got := user.PersonalNamespaceUUID(); got != "personal-ns-1" {
+		t.Fatalf("PersonalNamespaceUUID() = %q, want personal-ns-1", got)
+	}
+}
+
 func TestRepoFileDeserialization(t *testing.T) {
 	raw := `{
 		"name": "model.safetensors",

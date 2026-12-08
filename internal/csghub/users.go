@@ -79,16 +79,17 @@ func (c *Client) GetCurrentUser(ctx context.Context) (*User, error) {
 }
 
 // GetAccountBalance reads the personal account balance in the community's minor
-// currency unit (the portal divides this value by 100 for display).
-func (c *Client) GetAccountBalance(ctx context.Context, userUUID string) (float64, error) {
-	userUUID = strings.TrimSpace(userUUID)
-	if userUUID == "" {
+// currency unit (the portal divides this value by 100 for display). The account
+// is identified by the personal namespace UUID, not the user UUID.
+func (c *Client) GetAccountBalance(ctx context.Context, accountUUID string) (float64, error) {
+	accountUUID = strings.TrimSpace(accountUUID)
+	if accountUUID == "" {
 		return 0, fmt.Errorf("missing account UUID")
 	}
 	var resp APIResponse[struct {
 		Balance *float64 `json:"balance"`
 	}]
-	path := "/api/v1/accounting/credit/" + url.PathEscape(userUUID) + "/balance"
+	path := "/api/v1/accounting/credit/" + url.PathEscape(accountUUID) + "/balance"
 	if err := c.getJSON(ctx, path, &resp); err != nil {
 		return 0, fmt.Errorf("getting account balance: %w", err)
 	}

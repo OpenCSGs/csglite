@@ -11,6 +11,7 @@ import (
 
 	"github.com/opencsgs/csglite/internal/cloud"
 	"github.com/opencsgs/csglite/internal/config"
+	"github.com/opencsgs/csglite/internal/csghub"
 	"github.com/opencsgs/csglite/internal/inference"
 )
 
@@ -359,11 +360,12 @@ func TestNewCloudEngineUsesBuiltinAPIKey(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"msg": "OK",
 				"data": map[string]any{
-					"username": "alice",
-					"uuid":     "user-1",
+					"username":   "alice",
+					"uuid":       "user-1",
+					"namespaces": []map[string]any{{"Path": "alice", "Type": "user", "UUID": "personal-ns-1"}},
 				},
 			})
-		case "/api/v1/namespaces/user-1/apikeys/builtin":
+		case "/api/v1/namespaces/personal-ns-1/apikeys/builtin":
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"msg": "OK",
@@ -408,6 +410,31 @@ func TestNewCloudEngineUsesBuiltinAPIKey(t *testing.T) {
 	}
 	if got != "ok" {
 		t.Fatalf("response = %q, want ok", got)
+	}
+}
+
+func TestBuiltinCloudAPIKeyFallsBackToUserUUID(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/namespaces/user-1/apikeys/builtin" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"msg":  "OK",
+			"data": map[string]any{"api_key": "builtin-key"},
+		})
+	}))
+	defer upstream.Close()
+
+	s := newTestServer(t)
+	client := csghub.NewClient(upstream.URL, "access-token")
+	key, err := s.builtinCloudAPIKey(context.Background(), client, &csghub.User{Username: "alice", UUID: "user-1"})
+	if err != nil {
+		t.Fatalf("builtinCloudAPIKey error: %v", err)
+	}
+	if key != "builtin-key" {
+		t.Fatalf("key = %q, want builtin-key", key)
 	}
 }
 

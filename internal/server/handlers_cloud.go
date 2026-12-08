@@ -443,7 +443,7 @@ func (s *Server) cloudAPIKey(ctx context.Context) (string, error) {
 }
 
 func (s *Server) builtinCloudAPIKey(ctx context.Context, client *csghub.Client, user *csghub.User) (string, error) {
-	namespace := strings.TrimSpace(user.UUID)
+	namespace := user.PersonalNamespaceUUID()
 	if namespace == "" {
 		namespace = strings.TrimSpace(user.Username)
 	}
