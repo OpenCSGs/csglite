@@ -879,6 +879,9 @@ func (s *Server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 		if req.Options.MaxTokens > 0 {
 			opts.MaxTokens = req.Options.MaxTokens
 		}
+		if req.Options.Seed != nil {
+			opts.Seed = *req.Options.Seed
+		}
 		if req.Options.NumCtx > 0 {
 			opts.NumCtx = req.Options.NumCtx
 			requestedNumCtx = req.Options.NumCtx
@@ -1022,6 +1025,9 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.Options.MaxTokens > 0 {
 			opts.MaxTokens = req.Options.MaxTokens
+		}
+		if req.Options.Seed != nil {
+			opts.Seed = *req.Options.Seed
 		}
 		if req.Options.NumCtx > 0 {
 			opts.NumCtx = req.Options.NumCtx
