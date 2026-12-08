@@ -939,7 +939,7 @@ func responsesOutputFromOpenAIChatResponse(resp api.OpenAIChatResponse) ([]inter
 	msg := resp.Choices[0].Message
 	output := make([]interface{}, 0, 2+len(msg.ToolCalls))
 	outputText := strings.TrimSpace(normalizeResponsesVisibleText(contentAsString(msg.Content)))
-	if reasoning := strings.TrimSpace(msg.ReasoningContent); reasoning != "" {
+	if reasoning := strings.TrimSpace(openAIMessageReasoning(msg)); reasoning != "" {
 		output = append(output, buildResponsesReasoningItem(fmt.Sprintf("rs_%d", time.Now().UnixNano()), reasoning, "completed"))
 	}
 	if outputText != "" || len(msg.ToolCalls) == 0 {

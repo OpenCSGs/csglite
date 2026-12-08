@@ -1157,3 +1157,83 @@ func TestAnthropicRequestToProxyBody_OmitsUnsetSamplingParams(t *testing.T) {
 		}
 	})
 }
+
+func TestAnthropicMessageResponseFromOpenAI_UsesReasoningField(t *testing.T) {
+	openAIResp := api.OpenAIChatResponse{
+		Model: "test/model",
+		Choices: []api.OpenAIChoice{{
+			Message: &api.Message{
+				Role:      "assistant",
+				Reasoning: "hidden reasoning",
+				Content:   "visible answer",
+			},
+		}},
+	}
+
+	got, err := anthropicMessageResponseFromOpenAI("msg_test", "test/model", openAIResp, 5)
+	if err != nil {
+		t.Fatalf("anthropicMessageResponseFromOpenAI returned error: %v", err)
+	}
+	if len(got.Content) != 2 || got.Content[0].Type != "thinking" || got.Content[0].Thinking != "hidden reasoning" {
+		t.Fatalf("expected thinking block from message.reasoning, got %#v", got.Content)
+	}
+}
+
+func TestHandleAnthropicMessagesProxyStreamsReasoningField(t *testing.T) {
+	engine := &fakeChatCompletionEngine{
+		resp: api.OpenAIChatResponse{
+			ID:      "chatcmpl-test",
+			Object:  "chat.completion",
+			Created: 123,
+			Model:   "test/model",
+			Choices: []api.OpenAIChoice{{
+				Message: &api.Message{
+					Role:      "assistant",
+					Reasoning: "stream hidden reasoning",
+					Content:   "stream visible answer",
+				},
+			}},
+		},
+	}
+	s := newAnthropicProxyTestServer(t, engine)
+
+	body := `{"model":"test/model","messages":[{"role":"user","content":"hi"}],"stream":true}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+	req.Header.Set("Anthropic-Version", "2023-06-01")
+	w := httptest.NewRecorder()
+
+	s.handleAnthropicMessages(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("unexpected status code: %d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"thinking":"stream hidden reasoning"`) {
+		t.Fatalf("expected thinking delta from delta.reasoning, got %s", w.Body.String())
+	}
+}
+
+func TestStreamOpenAIChatAsAnthropicPrefersThinkingOverReasoning(t *testing.T) {
+	body := `data: {"choices":[{"index":0,"delta":{"thinking":"from thinking","reasoning":"from reasoning"}}]}` + "\n\ndata: [DONE]\n\n"
+	w := httptest.NewRecorder()
+
+	if _, _, _, err := streamOpenAIChatAsAnthropic(w, strings.NewReader(body)); err != nil {
+		t.Fatalf("stream conversion failed: %v", err)
+	}
+
+	got := w.Body.String()
+	if !strings.Contains(got, `"thinking":"from thinking"`) || strings.Contains(got, "from reasoning") {
+		t.Fatalf("expected thinking delta from delta.thinking, got %s", got)
+	}
+}
+
+func TestAnthropicContentBlocksSkipsBlankReasoningContent(t *testing.T) {
+	blocks := anthropicContentBlocksFromOpenAIMessage(&api.Message{
+		Role:             "assistant",
+		ReasoningContent: "\n\n",
+		Reasoning:        "hidden reasoning",
+		Content:          "visible answer",
+	})
+	if len(blocks) != 2 || blocks[0].Type != "thinking" || blocks[0].Thinking != "hidden reasoning" {
+		t.Fatalf("expected thinking block from message.reasoning, got %#v", blocks)
+	}
+}
