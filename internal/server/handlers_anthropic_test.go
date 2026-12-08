@@ -1216,7 +1216,9 @@ func TestStreamOpenAIChatAsAnthropicPrefersThinkingOverReasoning(t *testing.T) {
 	body := `data: {"choices":[{"index":0,"delta":{"thinking":"from thinking","reasoning":"from reasoning"}}]}` + "\n\ndata: [DONE]\n\n"
 	w := httptest.NewRecorder()
 
-	streamOpenAIChatAsAnthropic(w, strings.NewReader(body))
+	if _, _, _, err := streamOpenAIChatAsAnthropic(w, strings.NewReader(body)); err != nil {
+		t.Fatalf("stream conversion failed: %v", err)
+	}
 
 	got := w.Body.String()
 	if !strings.Contains(got, `"thinking":"from thinking"`) || strings.Contains(got, "from reasoning") {
