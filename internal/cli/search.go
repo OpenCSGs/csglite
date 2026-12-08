@@ -42,12 +42,8 @@ func runSearch(cmd *cobra.Command, args []string) error {
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0)
 	fmt.Fprintln(w, "NAME\tDOWNLOADS\tLICENSE\tDESCRIPTION")
 	for _, m := range models {
-		desc := m.Description
-		if len(desc) > 60 {
-			desc = desc[:57] + "..."
-		}
 		fmt.Fprintf(w, "%s\t%d\t%s\t%s\n",
-			m.Path, m.Downloads, m.License, desc)
+			m.Path, m.Downloads, m.License, truncate(m.Description, 60))
 	}
 	return w.Flush()
 }
