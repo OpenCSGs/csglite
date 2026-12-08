@@ -1,6 +1,9 @@
 package csghub
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // APIResponse wraps all CSGHub API responses.
 type APIResponse[T any] struct {
@@ -25,17 +28,60 @@ type TokenDetail struct {
 	ExpireAt    time.Time `json:"expire_at"`
 }
 
+// Namespace identifies a personal or organization namespace returned with a
+// user. The server serializes the fields without json tags, so the keys are
+// capitalized.
+type Namespace struct {
+	Path string `json:"Path"`
+	Type string `json:"Type"`
+	UUID string `json:"UUID"`
+}
+
 // User represents a user returned by the CSGHub API.
 type User struct {
-	ID        int      `json:"id"`
-	Username  string   `json:"username"`
-	Nickname  string   `json:"nickname"`
-	Email     string   `json:"email"`
-	UUID      string   `json:"uuid"`
-	Avatar    string   `json:"avatar"`
-	Roles     []string `json:"roles"`
-	Phone     string   `json:"phone"`
-	PhoneArea string   `json:"phone_area"`
+	ID         int         `json:"id"`
+	Username   string      `json:"username"`
+	Nickname   string      `json:"nickname"`
+	Email      string      `json:"email"`
+	UUID       string      `json:"uuid"`
+	Avatar     string      `json:"avatar"`
+	Roles      []string    `json:"roles"`
+	Phone      string      `json:"phone"`
+	PhoneArea  string      `json:"phone_area"`
+	Namespaces []Namespace `json:"namespaces"`
+}
+
+// PersonalNamespaceUUID returns the UUID of the user's personal namespace.
+// Personal namespace UUIDs can differ from the user UUID, while the billing and
+// built-in API key APIs identify accounts by namespace UUID. The namespace path
+// normally equals the username, but a single personal namespace is accepted even
+// when the path drifted. Older servers omit namespaces, in which case the user
+// UUID remains the fallback.
+func (u *User) PersonalNamespaceUUID() string {
+	if u == nil {
+		return ""
+	}
+	username := strings.TrimSpace(u.Username)
+	var candidate string
+	candidates := 0
+	for _, ns := range u.Namespaces {
+		if ns.Type != "user" {
+			continue
+		}
+		uuid := strings.TrimSpace(ns.UUID)
+		if uuid == "" {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(ns.Path), username) {
+			return uuid
+		}
+		candidate = uuid
+		candidates++
+	}
+	if candidates == 1 {
+		return candidate
+	}
+	return strings.TrimSpace(u.UUID)
 }
 
 // Model represents a model returned by the CSGHub API.

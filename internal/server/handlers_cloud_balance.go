@@ -35,7 +35,7 @@ func (s *Server) handleCloudAccountBalance(w http.ResponseWriter, r *http.Reques
 		RechargeURL: strings.TrimRight(s.cfg.DisplayURL(), "/") + "/settings/recharge-payment",
 		UserUUID:    user.UUID,
 	}
-	if balance, err := client.GetAccountBalance(ctx, user.UUID); err == nil {
+	if balance, err := client.GetAccountBalance(ctx, user.PersonalNamespaceUUID()); err == nil {
 		resp.Balance = &balance
 	}
 	// Billing may be disabled or unavailable on a community. Keep the account
