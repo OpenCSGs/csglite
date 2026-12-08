@@ -53,6 +53,10 @@ func TestOllamaEndpointsForwardSeedOption(t *testing.T) {
 		for _, tc := range cases {
 			t.Run(ep.path+"/"+tc.name, func(t *testing.T) {
 				useIsolatedStorageHome(t)
+				// Keep New() from probing installed app CLIs: they can still be
+				// writing into the temp HOME when it is removed.
+				t.Setenv("PATH", "")
+				t.Setenv("APPDATA", "")
 				eng := &captureSeedEngine{}
 				s := newTestServerWithConfig(t, &config.Config{ModelDir: t.TempDir()})
 				s.engines["test/model"] = &managedEngine{engine: eng, numCtx: 8192, numParallel: 1}
