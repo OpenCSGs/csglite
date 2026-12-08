@@ -52,6 +52,7 @@ func TestOllamaEndpointsForwardSeedOption(t *testing.T) {
 	for _, ep := range endpoints {
 		for _, tc := range cases {
 			t.Run(ep.path+"/"+tc.name, func(t *testing.T) {
+				useIsolatedStorageHome(t)
 				eng := &captureSeedEngine{}
 				s := newTestServerWithConfig(t, &config.Config{ModelDir: t.TempDir()})
 				s.engines["test/model"] = &managedEngine{engine: eng, numCtx: 8192, numParallel: 1}
