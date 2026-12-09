@@ -15166,9 +15166,6 @@
           "max_tokens": {
             "type": "integer"
           },
-          "num_predict": {
-            "type": "integer"
-          },
           "seed": {
             "type": "integer"
           },
