@@ -88,6 +88,27 @@ func TestOpenAIEngineChatStream(t *testing.T) {
 	}
 }
 
+func TestOpenAIEngineChatStreamDataWithoutSpace(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data:{\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n")
+		fmt.Fprint(w, "data:[DONE]\n\n")
+	}))
+	defer ts.Close()
+
+	eng := NewOpenAIEngine(ts.URL, "deepseek-v3", "test-token")
+	var streamed string
+	got, err := eng.Chat(context.Background(), []Message{{Role: "user", Content: "hi"}}, DefaultOptions(), func(token string) {
+		streamed += token
+	})
+	if err != nil {
+		t.Fatalf("Chat returned error: %v", err)
+	}
+	if got != "hi" || streamed != "hi" {
+		t.Fatalf("got = %q, streamed = %q, want hi", got, streamed)
+	}
+}
+
 func TestOpenAIEngineChatStreamReasoningContent(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
