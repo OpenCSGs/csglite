@@ -39,21 +39,68 @@ func (c *Client) DownloadRepoFile(ctx context.Context, repoType, namespace, name
 }
 
 // downloadLFSFile tries /resolve/ first, then falls back to Git LFS batch API.
+// Bytes are written to destPath+".part" and only renamed into place after the
+// size and SHA-256 are verified, so an interrupted pull cannot leave an
+// unverified file at destPath for a later pull to trust.
 func (c *Client) downloadLFSFile(ctx context.Context, repoType, namespace, name, filePath, destPath string, totalSize int64, lfsSHA256 string, progress ProgressFunc) error {
-	var existingSize int64
+	partialPath := destPath + ".part"
+
 	if info, err := os.Stat(destPath); err == nil {
-		existingSize = info.Size()
-		if totalSize > 0 && existingSize > totalSize {
+		existingSize := info.Size()
+		switch {
+		case totalSize > 0 && existingSize == totalSize:
+			// A complete file is only trusted after verification. This also
+			// repairs files written by older versions that skipped it.
+			if verifyDownload(destPath, totalSize, lfsSHA256) == nil {
+				if progress != nil {
+					progress(totalSize, totalSize)
+				}
+				return nil
+			}
+			if removeErr := os.Remove(destPath); removeErr != nil {
+				return fmt.Errorf("removing corrupt download %s: %w", destPath, removeErr)
+			}
+		case totalSize > 0 && existingSize > totalSize:
 			if removeErr := os.Remove(destPath); removeErr != nil {
 				return fmt.Errorf("removing oversized partial download %s: %w", destPath, removeErr)
 			}
-			existingSize = 0
-		}
-		if totalSize > 0 && existingSize == totalSize {
-			if progress != nil {
-				progress(totalSize, totalSize)
+		default:
+			// An incomplete file written by an older version: keep it as the
+			// resumable partial.
+			if _, statErr := os.Stat(partialPath); os.IsNotExist(statErr) {
+				if err := os.Rename(destPath, partialPath); err != nil {
+					return fmt.Errorf("preparing partial download %s: %w", partialPath, err)
+				}
+			} else if err := os.Remove(destPath); err != nil {
+				return fmt.Errorf("removing stale download %s: %w", destPath, err)
 			}
-			return nil
+		}
+	}
+
+	var existingSize int64
+	if info, err := os.Stat(partialPath); err == nil {
+		existingSize = info.Size()
+		if totalSize > 0 && existingSize > totalSize {
+			if removeErr := os.Remove(partialPath); removeErr != nil {
+				return fmt.Errorf("removing oversized partial download %s: %w", partialPath, removeErr)
+			}
+			existingSize = 0
+		} else if totalSize > 0 && existingSize == totalSize {
+			// The previous pull may have been interrupted after the last byte
+			// was written but before verification; verify before trusting it.
+			if verifyDownload(partialPath, totalSize, lfsSHA256) == nil {
+				if err := os.Rename(partialPath, destPath); err != nil {
+					return fmt.Errorf("finalizing download %s: %w", destPath, err)
+				}
+				if progress != nil {
+					progress(totalSize, totalSize)
+				}
+				return nil
+			}
+			if removeErr := os.Remove(partialPath); removeErr != nil {
+				return fmt.Errorf("removing corrupt partial download %s: %w", partialPath, removeErr)
+			}
+			existingSize = 0
 		}
 	}
 
@@ -68,28 +115,44 @@ func (c *Client) downloadLFSFile(ctx context.Context, repoType, namespace, name,
 		return err
 	}
 
-	if err := c.downloadFromURL(ctx, url, destPath, existingSize, totalSize, progress); err != nil {
+	if err := c.downloadFromURL(ctx, url, partialPath, existingSize, totalSize, progress); err != nil {
 		return err
 	}
-	err = verifySHA256(destPath, lfsSHA256)
+	err = verifyDownload(partialPath, totalSize, lfsSHA256)
 	if err != nil && existingSize > 0 {
 		// The partial file may belong to an older revision of the object.
-		if removeErr := os.Remove(destPath); removeErr != nil {
-			return fmt.Errorf("removing corrupt download %s: %w", destPath, removeErr)
+		if removeErr := os.Remove(partialPath); removeErr != nil {
+			return fmt.Errorf("removing corrupt download %s: %w", partialPath, removeErr)
 		}
-		if err := c.downloadFromURL(ctx, url, destPath, 0, totalSize, progress); err != nil {
+		if err := c.downloadFromURL(ctx, url, partialPath, 0, totalSize, progress); err != nil {
 			return err
 		}
-		err = verifySHA256(destPath, lfsSHA256)
+		err = verifyDownload(partialPath, totalSize, lfsSHA256)
 	}
 	if err != nil {
-		// Do not keep it: a file of the expected size is skipped on the next pull.
-		if removeErr := os.Remove(destPath); removeErr != nil {
-			return fmt.Errorf("removing corrupt download %s: %w", destPath, removeErr)
+		if removeErr := os.Remove(partialPath); removeErr != nil {
+			return fmt.Errorf("removing corrupt download %s: %w", partialPath, removeErr)
 		}
 		return err
 	}
+	if err := os.Rename(partialPath, destPath); err != nil {
+		return fmt.Errorf("finalizing download %s: %w", destPath, err)
+	}
 	return nil
+}
+
+// verifyDownload checks the file size (when known) and the LFS object ID.
+func verifyDownload(path string, expectedSize int64, expectedSHA string) error {
+	if expectedSize > 0 {
+		info, err := os.Stat(path)
+		if err != nil {
+			return fmt.Errorf("opening download for verification: %w", err)
+		}
+		if info.Size() != expectedSize {
+			return fmt.Errorf("incomplete download: received %d bytes, expected %d", info.Size(), expectedSize)
+		}
+	}
+	return verifySHA256(path, expectedSHA)
 }
 
 // verifySHA256 checks the file against its LFS object ID. Values that are not
