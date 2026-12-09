@@ -573,6 +573,7 @@ type ModelOptions struct {
 	CacheTypeK  string              `json:"cache_type_k,omitempty"`
 	CacheTypeV  string              `json:"cache_type_v,omitempty"`
 	DType       string              `json:"dtype,omitempty"`
+	Stop        OpenAIStop          `json:"stop,omitempty"`
 	Speculative *SpeculativeOptions `json:"speculative,omitempty"`
 }
 
