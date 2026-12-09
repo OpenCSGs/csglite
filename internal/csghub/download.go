@@ -3,15 +3,12 @@ package csghub
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 )
 
@@ -68,51 +65,7 @@ func (c *Client) downloadLFSFile(ctx context.Context, repoType, namespace, name,
 		return err
 	}
 
-	if err := c.downloadFromURL(ctx, url, destPath, existingSize, totalSize, progress); err != nil {
-		return err
-	}
-	err = verifySHA256(destPath, lfsSHA256)
-	if err != nil && existingSize > 0 {
-		// The partial file may belong to an older revision of the object.
-		if removeErr := os.Remove(destPath); removeErr != nil {
-			return fmt.Errorf("removing corrupt download %s: %w", destPath, removeErr)
-		}
-		if err := c.downloadFromURL(ctx, url, destPath, 0, totalSize, progress); err != nil {
-			return err
-		}
-		err = verifySHA256(destPath, lfsSHA256)
-	}
-	if err != nil {
-		// Do not keep it: a file of the expected size is skipped on the next pull.
-		if removeErr := os.Remove(destPath); removeErr != nil {
-			return fmt.Errorf("removing corrupt download %s: %w", destPath, removeErr)
-		}
-		return err
-	}
-	return nil
-}
-
-// verifySHA256 checks the file against its LFS object ID. Values that are not
-// a SHA-256 digest are ignored.
-func verifySHA256(path, expected string) error {
-	expected = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(expected)), "sha256:")
-	if digest, err := hex.DecodeString(expected); err != nil || len(digest) != sha256.Size {
-		return nil
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return fmt.Errorf("opening download for verification: %w", err)
-	}
-	defer f.Close()
-
-	hasher := sha256.New()
-	if _, err := io.Copy(hasher, f); err != nil {
-		return fmt.Errorf("reading download for verification: %w", err)
-	}
-	if actual := hex.EncodeToString(hasher.Sum(nil)); actual != expected {
-		return fmt.Errorf("download checksum mismatch: received %s, expected %s", actual, expected)
-	}
-	return nil
+	return c.downloadFromURL(ctx, url, destPath, existingSize, totalSize, progress)
 }
 
 // tryResolveURL attempts a HEAD request on the /resolve/ endpoint.
