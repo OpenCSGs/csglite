@@ -117,10 +117,10 @@ func extractOpenAIStreamContent(tail []byte) string {
 	var sb strings.Builder
 	for _, line := range bytes.Split(tail, []byte("\n")) {
 		line = bytes.TrimSpace(line)
-		if !bytes.HasPrefix(line, []byte("data: ")) {
+		if !bytes.HasPrefix(line, []byte("data:")) {
 			continue
 		}
-		data := bytes.TrimPrefix(line, []byte("data: "))
+		data := bytes.TrimSpace(bytes.TrimPrefix(line, []byte("data:")))
 		if bytes.Equal(bytes.TrimSpace(data), []byte("[DONE]")) {
 			continue
 		}
@@ -146,10 +146,10 @@ func extractAnthropicStreamContent(tail []byte) string {
 	var sb strings.Builder
 	for _, line := range bytes.Split(tail, []byte("\n")) {
 		line = bytes.TrimSpace(line)
-		if !bytes.HasPrefix(line, []byte("data: ")) {
+		if !bytes.HasPrefix(line, []byte("data:")) {
 			continue
 		}
-		data := bytes.TrimPrefix(line, []byte("data: "))
+		data := bytes.TrimSpace(bytes.TrimPrefix(line, []byte("data:")))
 		var chunk struct {
 			Type  string `json:"type"`
 			Delta struct {
