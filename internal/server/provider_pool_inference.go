@@ -811,12 +811,79 @@ func estimateProviderPoolMessagesTokens(messages []inference.Message) int {
 	return max(1, total)
 }
 
+const providerPoolImageTokenEstimate = 256
+
+func isProviderPoolBase64DataURL(s string) bool {
+	return strings.HasPrefix(s, "data:") && strings.Contains(s, ";base64,")
+}
+
+func estimateProviderPoolContentPartTokens(part inference.ContentPart) int {
+	if part.Type == "image_url" || part.ImageURL != nil {
+		return providerPoolImageTokenEstimate
+	}
+	return estimateProviderPoolTextTokens(part.Text)
+}
+
+func isProviderPoolMediaPart(part map[string]interface{}) bool {
+	partType, _ := part["type"].(string)
+	switch partType {
+	case "image_url", "input_image", "image", "input_audio":
+		return true
+	case "base64":
+		_, hasData := part["data"]
+		return hasData
+	}
+	return false
+}
+
 func estimateProviderPoolValueTokens(value interface{}) int {
 	switch value := value.(type) {
 	case nil:
 		return 0
 	case string:
+		if isProviderPoolBase64DataURL(value) {
+			return providerPoolImageTokenEstimate
+		}
 		return estimateProviderPoolTextTokens(value)
+	case []inference.ContentPart:
+		total := 0
+		for _, part := range value {
+			total += estimateProviderPoolContentPartTokens(part)
+		}
+		return total
+	case inference.ContentPart:
+		return estimateProviderPoolContentPartTokens(value)
+	case []interface{}:
+		total := 0
+		for _, item := range value {
+			total += estimateProviderPoolValueTokens(item)
+		}
+		return total
+	case []map[string]interface{}:
+		total := 0
+		for _, item := range value {
+			total += estimateProviderPoolValueTokens(item)
+		}
+		return total
+	case map[string]interface{}:
+		if isProviderPoolMediaPart(value) {
+			return providerPoolImageTokenEstimate
+		}
+		total := 0
+		for key, item := range value {
+			if key == "images" {
+				if imgs, ok := item.([]interface{}); ok {
+					total += len(imgs) * providerPoolImageTokenEstimate
+					continue
+				}
+				if imgs, ok := item.([]string); ok {
+					total += len(imgs) * providerPoolImageTokenEstimate
+					continue
+				}
+			}
+			total += estimateProviderPoolValueTokens(item)
+		}
+		return total
 	default:
 		body, err := json.Marshal(value)
 		if err != nil {
