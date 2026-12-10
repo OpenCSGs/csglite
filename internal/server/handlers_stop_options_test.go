@@ -46,6 +46,11 @@ func TestOllamaEndpointsForwardStopOption(t *testing.T) {
 		{"array", `{"stop":["\n","END"]}`, []string{"\n", "END"}},
 		{"string", `{"stop":"END"}`, []string{"END"}},
 		{"omitted", `{}`, nil},
+		// Unsupported values were ignored before stop was read; keep accepting them.
+		{"number", `{"stop":123}`, nil},
+		{"bool", `{"stop":true}`, nil},
+		{"object", `{"stop":{"a":1}}`, nil},
+		{"mixed array", `{"stop":["END",1]}`, nil},
 	}
 	for _, ep := range endpoints {
 		for _, tc := range cases {
