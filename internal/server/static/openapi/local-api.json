@@ -20049,6 +20049,26 @@
             "items": {
               "type": "string"
             }
+          },
+          "output_config": {
+            "type": "object",
+            "properties": {
+              "format": {
+                "type": "object",
+                "description": "Structured output format. A json_schema format is forwarded to the backend as response_format.",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "json_schema"
+                    ]
+                  },
+                  "schema": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
           }
         }
       },
