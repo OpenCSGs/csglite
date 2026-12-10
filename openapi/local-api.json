@@ -15172,6 +15172,19 @@
           "seed": {
             "type": "integer"
           },
+          "stop": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
           "num_ctx": {
             "type": "integer"
           },

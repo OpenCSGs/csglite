@@ -573,6 +573,7 @@ type ModelOptions struct {
 	CacheTypeK  string              `json:"cache_type_k,omitempty"`
 	CacheTypeV  string              `json:"cache_type_v,omitempty"`
 	DType       string              `json:"dtype,omitempty"`
+	Stop        OllamaStop          `json:"stop,omitempty"`
 	Speculative *SpeculativeOptions `json:"speculative,omitempty"`
 }
 
@@ -1303,6 +1304,20 @@ func (s *OpenAIStop) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	*s = OpenAIStop(list)
+	return nil
+}
+
+// OllamaStop is options.stop on the Ollama-compatible endpoints. It accepts the
+// same forms as OpenAIStop, but ignores any other value instead of rejecting the
+// request, because these endpoints used to accept it.
+type OllamaStop []string
+
+func (s *OllamaStop) UnmarshalJSON(data []byte) error {
+	var stop OpenAIStop
+	if err := stop.UnmarshalJSON(data); err != nil {
+		stop = nil
+	}
+	*s = OllamaStop(stop)
 	return nil
 }
 
