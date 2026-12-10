@@ -70,6 +70,21 @@ func TestSentenceSplitterBreaksAtAClauseOnlyForTheOpening(t *testing.T) {
 	}
 }
 
+func TestSentenceSplitterKeepsNumbersWithThousandsSeparators(t *testing.T) {
+	p := &sentenceSplitter{}
+	got := p.push("Hay 10,000 usuarios.")
+	if want := []string{"Hay 10,000 usuarios."}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("pieces = %q, want %q", got, want)
+	}
+
+	// The model may cut the stream right after the separator.
+	p = &sentenceSplitter{}
+	got = append(p.push("It costs $1,"), p.push("000 a month.")...)
+	if want := []string{"It costs $1,000 a month."}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("pieces = %q, want %q", got, want)
+	}
+}
+
 func TestSentenceSplitterBoundsUnpunctuatedText(t *testing.T) {
 	p := &sentenceSplitter{}
 	got := p.push(strings.Repeat("字", sentenceMax+5))
