@@ -51,6 +51,8 @@ func TestOllamaEndpointsForwardStopOption(t *testing.T) {
 		{"bool", `{"stop":true}`, nil},
 		{"object", `{"stop":{"a":1}}`, nil},
 		{"mixed array", `{"stop":["END",1]}`, nil},
+		{"null array", `{"stop":[null]}`, nil},
+		{"array with null", `{"stop":["END",null]}`, nil},
 	}
 	for _, ep := range endpoints {
 		for _, tc := range cases {

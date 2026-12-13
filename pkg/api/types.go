@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 )
@@ -1315,6 +1316,11 @@ type OllamaStop []string
 func (s *OllamaStop) UnmarshalJSON(data []byte) error {
 	var stop OpenAIStop
 	if err := stop.UnmarshalJSON(data); err != nil {
+		stop = nil
+	}
+	// encoding/json decodes a null array element as "", so reject it here.
+	var elements []*string
+	if json.Unmarshal(data, &elements) == nil && slices.Contains(elements, nil) {
 		stop = nil
 	}
 	*s = OllamaStop(stop)
