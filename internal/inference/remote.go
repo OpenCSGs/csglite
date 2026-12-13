@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -196,6 +197,14 @@ func (e *remoteEngine) handleSSEStream(body io.Reader, onToken TokenCallback) (s
 			continue
 		}
 		if chatResp.Done {
+			// The server reports a mid-stream failure as the content of the final chunk.
+			if chatResp.Message != nil {
+				if s, ok := chatResp.Message.Content.(string); ok {
+					if msg, failed := strings.CutPrefix(s, "Error: "); failed {
+						return full.String(), errors.New(msg)
+					}
+				}
+			}
 			break
 		}
 		if chatResp.Message != nil {
