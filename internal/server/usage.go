@@ -225,12 +225,13 @@ func usageEstimatedFromContext(ctx context.Context) bool {
 // recordResolvedUsage records token usage, preferring backend-reported values
 // over the caller's estimate and tagging the record as estimated when the
 // backend reported nothing usable.
-func (s *Server) recordResolvedUsage(r *http.Request, model, source string, realIn, realOut int64, estIn, estOut int) {
+func (s *Server) recordResolvedUsage(r *http.Request, model, source string, realIn, realOut int64, estIn, estOut int) (int, int) {
 	in, out, real := resolveUsageTokens(realIn, realOut, estIn, estOut)
 	if !real {
 		r = markUsageEstimated(r)
 	}
 	s.recordAPIUsage(r, model, source, in, out)
+	return in, out
 }
 
 func (s *Server) recordAPIUsage(r *http.Request, model, source string, inputTokens, outputTokens int) {

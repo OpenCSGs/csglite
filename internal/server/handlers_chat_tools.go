@@ -90,6 +90,8 @@ func (s *Server) handleChatWithTools(w http.ResponseWriter, r *http.Request, req
 
 	if !stream {
 		ollamaResp.Done = true
+		ollamaResp.PromptEvalCount = inputTokens
+		ollamaResp.EvalCount = outputTokens
 		writeJSON(w, http.StatusOK, ollamaResp)
 		return
 	}
@@ -103,9 +105,11 @@ func (s *Server) handleChatWithTools(w http.ResponseWriter, r *http.Request, req
 			writeSSE(w, ollamaResp)
 		}
 		writeSSE(w, api.ChatResponse{
-			Model:     req.Model,
-			Done:      true,
-			CreatedAt: time.Now(),
+			Model:           req.Model,
+			Done:            true,
+			CreatedAt:       time.Now(),
+			PromptEvalCount: inputTokens,
+			EvalCount:       outputTokens,
 		})
 		return
 	}
@@ -122,8 +126,10 @@ func (s *Server) handleChatWithTools(w http.ResponseWriter, r *http.Request, req
 			Role:    "assistant",
 			Content: "",
 		},
-		Done:      true,
-		CreatedAt: time.Now(),
+		Done:            true,
+		CreatedAt:       time.Now(),
+		PromptEvalCount: inputTokens,
+		EvalCount:       outputTokens,
 	})
 }
 

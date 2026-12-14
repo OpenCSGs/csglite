@@ -966,11 +966,13 @@ func (s *Server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		s.recordResolvedUsage(r, req.Model, "", reportedIn, reportedOut, inputTokens, estimateAnthropicTokens(full.String()))
+		promptEvalCount, evalCount := s.recordResolvedUsage(r, req.Model, "", reportedIn, reportedOut, inputTokens, estimateAnthropicTokens(full.String()))
 		writeSSE(w, api.GenerateResponse{
-			Model:     req.Model,
-			Done:      true,
-			CreatedAt: time.Now(),
+			Model:           req.Model,
+			Done:            true,
+			CreatedAt:       time.Now(),
+			PromptEvalCount: promptEvalCount,
+			EvalCount:       evalCount,
 		})
 	} else {
 		response, err := runWithLocalInferenceSelfHeal(s, "", req.Model, engineModeChat, eng,
@@ -985,12 +987,14 @@ func (s *Server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		s.recordResolvedUsage(r, req.Model, "", reportedIn, reportedOut, inputTokens, estimateAnthropicTokens(response))
+		promptEvalCount, evalCount := s.recordResolvedUsage(r, req.Model, "", reportedIn, reportedOut, inputTokens, estimateAnthropicTokens(response))
 		writeJSON(w, http.StatusOK, api.GenerateResponse{
-			Model:     req.Model,
-			Response:  response,
-			Done:      true,
-			CreatedAt: time.Now(),
+			Model:           req.Model,
+			Response:        response,
+			Done:            true,
+			CreatedAt:       time.Now(),
+			PromptEvalCount: promptEvalCount,
+			EvalCount:       evalCount,
 		})
 	}
 }
@@ -1165,11 +1169,13 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			_ = fullResp
-			s.recordResolvedUsage(r, req.Model, req.Source, reportedIn, reportedOut, inputTokens, estimateAnthropicTokens(full.String()))
+			promptEvalCount, evalCount := s.recordResolvedUsage(r, req.Model, req.Source, reportedIn, reportedOut, inputTokens, estimateAnthropicTokens(full.String()))
 			writeSSE(w, api.ChatResponse{
-				Model:     req.Model,
-				Done:      true,
-				CreatedAt: time.Now(),
+				Model:           req.Model,
+				Done:            true,
+				CreatedAt:       time.Now(),
+				PromptEvalCount: promptEvalCount,
+				EvalCount:       evalCount,
 			})
 			return
 		}
@@ -1226,15 +1232,17 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		s.recordResolvedUsage(r, req.Model, req.Source, reportedIn, reportedOut, inputTokens, estimateAnthropicTokens(full.String()))
+		promptEvalCount, evalCount := s.recordResolvedUsage(r, req.Model, req.Source, reportedIn, reportedOut, inputTokens, estimateAnthropicTokens(full.String()))
 		writeNDJSON(w, api.ChatResponse{
 			Model: req.Model,
 			Message: &api.Message{
 				Role:    "assistant",
 				Content: "",
 			},
-			Done:      true,
-			CreatedAt: time.Now(),
+			Done:            true,
+			CreatedAt:       time.Now(),
+			PromptEvalCount: promptEvalCount,
+			EvalCount:       evalCount,
 		})
 	} else {
 		messages, searchContext := s.augmentChatMessagesWithWebSearch(r.Context(), req, messages, eng, nil)
@@ -1251,15 +1259,17 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			writeInferenceError(w, err)
 			return
 		}
-		s.recordResolvedUsage(r, req.Model, req.Source, reportedIn, reportedOut, inputTokens, estimateAnthropicTokens(response))
+		promptEvalCount, evalCount := s.recordResolvedUsage(r, req.Model, req.Source, reportedIn, reportedOut, inputTokens, estimateAnthropicTokens(response))
 		writeJSON(w, http.StatusOK, api.ChatResponse{
 			Model: req.Model,
 			Message: &api.Message{
 				Role:    "assistant",
 				Content: response,
 			},
-			Done:      true,
-			CreatedAt: time.Now(),
+			Done:            true,
+			CreatedAt:       time.Now(),
+			PromptEvalCount: promptEvalCount,
+			EvalCount:       evalCount,
 		})
 	}
 }
