@@ -926,6 +926,14 @@ func (s *Server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 
 	stream := req.Stream == nil || *req.Stream
 	inputTokens := estimateAnthropicTokens(req.Prompt)
+	var messages []inference.Message
+	if req.System != "" {
+		inputTokens += estimateAnthropicTokens(req.System)
+		messages = []inference.Message{
+			{Role: "system", Content: req.System},
+			{Role: "user", Content: req.Prompt},
+		}
+	}
 	if inputTokens == 0 {
 		inputTokens = 1
 	}
@@ -956,7 +964,12 @@ func (s *Server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 
-		_, err := eng.Generate(r.Context(), req.Prompt, opts, onToken)
+		var err error
+		if len(messages) > 0 {
+			_, err = eng.Chat(r.Context(), messages, opts, onToken)
+		} else {
+			_, err = eng.Generate(r.Context(), req.Prompt, opts, onToken)
+		}
 		if err != nil {
 			writeSSE(w, api.GenerateResponse{
 				Model:     req.Model,
@@ -975,6 +988,9 @@ func (s *Server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 	} else {
 		response, err := runWithLocalInferenceSelfHeal(s, "", req.Model, engineModeChat, eng,
 			func(engine inference.Engine) (string, error) {
+				if len(messages) > 0 {
+					return engine.Chat(r.Context(), messages, opts, nil)
+				}
 				return engine.Generate(r.Context(), req.Prompt, opts, nil)
 			},
 			func() (inference.Engine, error) {

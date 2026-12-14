@@ -11,6 +11,7 @@ import (
 type GenerateRequest struct {
 	Model   string        `json:"model"`
 	Prompt  string        `json:"prompt"`
+	System  string        `json:"system,omitempty"`
 	Stream  *bool         `json:"stream,omitempty"`
 	Options *ModelOptions `json:"options,omitempty"`
 }
