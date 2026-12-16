@@ -15498,6 +15498,10 @@
           "prompt": {
             "type": "string"
           },
+          "system": {
+            "type": "string",
+            "description": "Optional system prompt prepended as a system message."
+          },
           "stream": {
             "type": "boolean",
             "default": true

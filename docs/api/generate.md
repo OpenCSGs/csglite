@@ -33,6 +33,7 @@ Content-Type: application/json
 |------|------|------|------|
 | `model` | string | 是 | 模型名称 |
 | `prompt` | string | 是 | 提示词 |
+| `system` | string | 否 | 系统提示词（Ollama 兼容，设置时作为 system 消息发送） |
 | `stream` | bool | 否 | 是否流式输出（默认 `true`） |
 | `options` | object | 否 | 生成参数 |
 
