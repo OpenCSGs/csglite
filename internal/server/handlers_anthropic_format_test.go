@@ -31,6 +31,10 @@ func TestHandleAnthropicMessagesForwardsOutputFormat(t *testing.T) {
 		"stream":           {extra: "," + format + `,"stream":true`, want: want},
 		"effort only":      {extra: `,"output_config":{"effort":"low"}`},
 		"no output_config": {},
+		"missing schema":   {extra: `,"output_config":{"format":{"type":"json_schema"}}`},
+		"null schema":      {extra: `,"output_config":{"format":{"type":"json_schema","schema":null}}`},
+		"string schema":    {extra: `,"output_config":{"format":{"type":"json_schema","schema":"object"}}`},
+		"number schema":    {extra: `,"output_config":{"format":{"type":"json_schema","schema":1}}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			engine := &fakeChatCompletionEngine{
