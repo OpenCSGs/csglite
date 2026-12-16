@@ -69,3 +69,24 @@ func TestRemoteEngineChatIncludesRequestedContextOptions(t *testing.T) {
 		t.Fatalf("dtype = %q, want q8_0", got.Options.DType)
 	}
 }
+
+func TestRemoteEngineChatStreamReturnsMidStreamError(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"message\":{\"role\":\"assistant\",\"content\":\"partial\"},\"done\":false}\n\n")
+		fmt.Fprint(w, "data: {\"message\":{\"role\":\"assistant\",\"content\":\"Error: llama-server exited\"},\"done\":true}\n\n")
+	}))
+	defer ts.Close()
+
+	eng := NewRemoteEngine(ts.URL, "m", 0, 0, -1, "", "", "")
+	var streamed string
+	resp, err := eng.Chat(context.Background(), []Message{{Role: "user", Content: "hi"}}, DefaultOptions(), func(token string) {
+		streamed += token
+	})
+	if err == nil || err.Error() != "llama-server exited" {
+		t.Fatalf("err = %v, want llama-server exited", err)
+	}
+	if resp != "partial" || streamed != "partial" {
+		t.Fatalf("resp = %q, streamed = %q, want partial", resp, streamed)
+	}
+}
