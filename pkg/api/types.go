@@ -105,17 +105,21 @@ type HealthResponse struct {
 }
 
 type GenerateResponse struct {
-	Model     string    `json:"model"`
-	Response  string    `json:"response"`
-	Done      bool      `json:"done"`
-	CreatedAt time.Time `json:"created_at"`
+	Model           string    `json:"model"`
+	Response        string    `json:"response"`
+	Done            bool      `json:"done"`
+	CreatedAt       time.Time `json:"created_at"`
+	PromptEvalCount int       `json:"prompt_eval_count,omitempty"`
+	EvalCount       int       `json:"eval_count,omitempty"`
 }
 
 type ChatResponse struct {
-	Model     string    `json:"model"`
-	Message   *Message  `json:"message,omitempty"`
-	Done      bool      `json:"done"`
-	CreatedAt time.Time `json:"created_at"`
+	Model           string    `json:"model"`
+	Message         *Message  `json:"message,omitempty"`
+	Done            bool      `json:"done"`
+	CreatedAt       time.Time `json:"created_at"`
+	PromptEvalCount int       `json:"prompt_eval_count,omitempty"`
+	EvalCount       int       `json:"eval_count,omitempty"`
 }
 
 type WebSearchOptions struct {

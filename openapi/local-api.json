@@ -15533,6 +15533,12 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "prompt_eval_count": {
+            "type": "integer"
+          },
+          "eval_count": {
+            "type": "integer"
           }
         }
       },
@@ -15594,6 +15600,12 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "prompt_eval_count": {
+            "type": "integer"
+          },
+          "eval_count": {
+            "type": "integer"
           }
         }
       },
