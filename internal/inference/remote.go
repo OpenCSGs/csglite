@@ -123,6 +123,7 @@ func (e *remoteEngine) Chat(ctx context.Context, messages []Message, opts Option
 			Temperature: &opts.Temperature,
 			TopP:        &opts.TopP,
 			TopK:        opts.TopK,
+			Stop:        opts.Stop,
 		},
 	}
 	if opts.MaxTokens > 0 {
