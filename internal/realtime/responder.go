@@ -67,7 +67,11 @@ func (p *sentenceSplitter) push(text string) []string {
 				out = p.release(out)
 			}
 		case !p.released && strings.ContainsRune(clauseEnders, r) && len(p.buf) >= firstClauseMin:
-			out = p.release(out)
+			// As with the full stop, a comma after a digit may be a thousands
+			// separator, and the digits after it may not have arrived yet.
+			if n := len(p.buf); r != ',' || !unicode.IsDigit(p.buf[n-2]) {
+				out = p.release(out)
+			}
 		case len(p.buf) >= sentenceMax:
 			out = p.release(out)
 		}
