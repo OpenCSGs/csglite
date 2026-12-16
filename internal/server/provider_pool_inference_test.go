@@ -354,6 +354,86 @@ func TestProviderPoolTPMReconcilesNonStreamingActualUsage(t *testing.T) {
 	}
 }
 
+func TestProviderPoolTPMImageBase64UsesFixedTokenEstimate(t *testing.T) {
+	now := time.Now()
+	firstCalls := 0
+	engine := newPoolRuntimeTestEngine(&now,
+		providerPoolEngineMember{
+			member: config.ProviderPoolMember{ID: "first", Priority: 0, TokensPM: 10000},
+			new: func() (inference.Engine, error) {
+				firstCalls++
+				return &poolRuntimeTestEngine{proxy: func() (*http.Response, error) {
+					return poolRuntimeResponse(`{"usage":{"total_tokens":300}}`), nil
+				}}, nil
+			},
+		},
+	)
+
+	largeBase64 := strings.Repeat("A", 200*1024)
+	request := map[string]interface{}{
+		"messages": []interface{}{
+			map[string]interface{}{
+				"role": "user",
+				"content": []interface{}{
+					map[string]interface{}{"type": "text", "text": "describe this image"},
+					map[string]interface{}{
+						"type": "image_url",
+						"image_url": map[string]interface{}{
+							"url": "data:image/png;base64," + largeBase64,
+						},
+					},
+				},
+			},
+		},
+		"stream": false,
+	}
+
+	response, err := engine.ChatCompletion(t.Context(), request)
+	if err != nil {
+		t.Fatalf("expected request with 200KB base64 image to be admitted under TokensPM=10000, got error: %v", err)
+	}
+	_, _ = io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if firstCalls != 1 {
+		t.Fatalf("expected 1 upstream call, got %d", firstCalls)
+	}
+
+	anthropicReq := map[string]interface{}{
+		"messages": []interface{}{
+			map[string]interface{}{
+				"role": "user",
+				"content": []interface{}{
+					map[string]interface{}{"type": "text", "text": "describe this"},
+					map[string]interface{}{
+						"type": "image",
+						"source": map[string]interface{}{
+							"type":       "base64",
+							"media_type": "image/png",
+							"data":       largeBase64,
+						},
+					},
+				},
+			},
+		},
+	}
+	if tokens := estimateProviderPoolRequestTokens(anthropicReq); tokens >= 10000 {
+		t.Fatalf("anthropic base64 image estimate = %d, want < 10000", tokens)
+	}
+
+	typedMsgs := []inference.Message{
+		{
+			Role: "user",
+			Content: []inference.ContentPart{
+				{Type: "text", Text: "describe this"},
+				{Type: "image_url", ImageURL: &inference.ImageURL{URL: "data:image/png;base64," + largeBase64}},
+			},
+		},
+	}
+	if tokens := estimateProviderPoolMessagesTokens(typedMsgs); tokens >= 10000 {
+		t.Fatalf("typed ContentPart base64 image estimate = %d, want < 10000", tokens)
+	}
+}
+
 func TestProviderPoolRetryAfterCooldownAndOrdinary4xx(t *testing.T) {
 	now := time.Date(2026, 8, 7, 0, 0, 0, 0, time.UTC)
 	firstCalls, fallbackCalls := 0, 0
