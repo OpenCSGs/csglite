@@ -450,6 +450,20 @@ func streamOpenAIChatAsAnthropic(w http.ResponseWriter, body io.Reader) (promptT
 	var outputText strings.Builder
 	tools := make(map[int]*anthropicStreamToolCall)
 	toolOrder := make([]int, 0)
+	toolIndexByID := make(map[string]int)
+	nextToolIndex := 0
+	lastToolIndex := -1
+
+	nextUnusedToolIndex := func() int {
+		for {
+			if _, exists := tools[nextToolIndex]; !exists {
+				idx := nextToolIndex
+				nextToolIndex++
+				return idx
+			}
+			nextToolIndex++
+		}
+	}
 
 	closeBlock := func() {
 		if openBlock == "" {
@@ -530,9 +544,28 @@ func streamOpenAIChatAsAnthropic(w http.ResponseWriter, body io.Reader) (promptT
 		writeTextDelta("text", anthropicContentText(delta.Content))
 
 		for position, call := range delta.ToolCalls {
-			index := position
-			if call.Index != nil {
+			var index int
+			switch {
+			case call.Index != nil:
 				index = *call.Index
+			case call.ID != "":
+				if existing, ok := toolIndexByID[call.ID]; ok {
+					index = existing
+				} else {
+					index = nextUnusedToolIndex()
+				}
+			case len(delta.ToolCalls) == 1 && lastToolIndex >= 0:
+				if call.Function.Name != "" && tools[lastToolIndex].name != "" {
+					index = nextUnusedToolIndex()
+				} else {
+					index = lastToolIndex
+				}
+			default:
+				if existing, ok := tools[position]; ok && call.Function.Name != "" && existing.name != "" {
+					index = nextUnusedToolIndex()
+				} else {
+					index = position
+				}
 			}
 			state, ok := tools[index]
 			if !ok {
@@ -540,8 +573,10 @@ func streamOpenAIChatAsAnthropic(w http.ResponseWriter, body io.Reader) (promptT
 				tools[index] = state
 				toolOrder = append(toolOrder, index)
 			}
+			lastToolIndex = index
 			if call.ID != "" {
 				state.id = call.ID
+				toolIndexByID[call.ID] = index
 			}
 			if call.Function.Name != "" {
 				state.name = call.Function.Name
