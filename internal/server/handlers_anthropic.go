@@ -938,7 +938,30 @@ func anthropicRequestToProxyBody(req api.AnthropicMessageRequest, opts inference
 	if toolChoice := anthropicToolChoiceToOpenAI(req.ToolChoice); toolChoice != nil {
 		body["tool_choice"] = toolChoice
 	}
+	if format := anthropicOutputFormatToOpenAI(req.OutputConfig); format != nil {
+		body["response_format"] = format
+	}
 	return body, nil
+}
+
+// anthropicOutputFormatToOpenAI maps output_config.format to the Chat
+// Completions response_format, which requires a schema name that the Anthropic
+// request does not carry. A format whose schema is not a JSON object is ignored.
+func anthropicOutputFormatToOpenAI(config *api.AnthropicOutputConfig) map[string]interface{} {
+	if config == nil || config.Format == nil || config.Format.Type != "json_schema" {
+		return nil
+	}
+	schema, ok := config.Format.Schema.(map[string]interface{})
+	if !ok {
+		return nil
+	}
+	return map[string]interface{}{
+		"type": "json_schema",
+		"json_schema": map[string]interface{}{
+			"name":   "response",
+			"schema": schema,
+		},
+	}
 }
 
 func anthropicMessagesToOpenAI(req api.AnthropicMessageRequest) ([]map[string]interface{}, error) {

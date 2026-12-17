@@ -1,17 +1,27 @@
 package api
 
 type AnthropicMessageRequest struct {
-	Model         string             `json:"model"`
-	Source        string             `json:"source,omitempty"`
-	Messages      []AnthropicMessage `json:"messages"`
-	System        interface{}        `json:"system,omitempty"`
-	Tools         []AnthropicTool    `json:"tools,omitempty"`
-	ToolChoice    interface{}        `json:"tool_choice,omitempty"`
-	MaxTokens     int                `json:"max_tokens,omitempty"`
-	Stream        bool               `json:"stream,omitempty"`
-	Temperature   *float64           `json:"temperature,omitempty"`
-	TopP          *float64           `json:"top_p,omitempty"`
-	StopSequences []string           `json:"stop_sequences,omitempty"`
+	Model         string                 `json:"model"`
+	Source        string                 `json:"source,omitempty"`
+	Messages      []AnthropicMessage     `json:"messages"`
+	System        interface{}            `json:"system,omitempty"`
+	Tools         []AnthropicTool        `json:"tools,omitempty"`
+	ToolChoice    interface{}            `json:"tool_choice,omitempty"`
+	MaxTokens     int                    `json:"max_tokens,omitempty"`
+	Stream        bool                   `json:"stream,omitempty"`
+	Temperature   *float64               `json:"temperature,omitempty"`
+	TopP          *float64               `json:"top_p,omitempty"`
+	StopSequences []string               `json:"stop_sequences,omitempty"`
+	OutputConfig  *AnthropicOutputConfig `json:"output_config,omitempty"`
+}
+
+type AnthropicOutputConfig struct {
+	Format *AnthropicOutputFormat `json:"format,omitempty"`
+}
+
+type AnthropicOutputFormat struct {
+	Type   string      `json:"type"`
+	Schema interface{} `json:"schema,omitempty"`
 }
 
 type AnthropicMessage struct {
