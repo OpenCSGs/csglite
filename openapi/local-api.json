@@ -19735,6 +19735,16 @@
                 }
               }
             }
+          },
+          "reasoning": {
+            "type": "object",
+            "description": "Reasoning configuration for reasoning-capable models.",
+            "properties": {
+              "effort": {
+                "type": "string",
+                "description": "Reasoning effort level forwarded as reasoning_effort."
+              }
+            }
           }
         }
       },

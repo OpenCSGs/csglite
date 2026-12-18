@@ -24,6 +24,7 @@ type openAIResponsesRequest struct {
 	ToolChoice        interface{}              `json:"tool_choice,omitempty"`
 	ParallelToolCalls *bool                    `json:"parallel_tool_calls,omitempty"`
 	Text              *openAIResponsesText     `json:"text,omitempty"`
+	Reasoning         interface{}              `json:"reasoning,omitempty"`
 }
 
 type openAIResponsesText struct {
@@ -402,7 +403,26 @@ func responsesRequestToOpenAIChatRequest(req openAIResponsesRequest) (api.OpenAI
 	if req.Text != nil {
 		chatReq.ResponseFormat = responsesTextFormatToOpenAI(req.Text.Format)
 	}
+	if effort := responsesReasoningEffortToOpenAI(req.Reasoning); effort != nil {
+		chatReq.ReasoningEffort = effort
+	}
 	return chatReq, nil
+}
+
+func responsesReasoningEffortToOpenAI(reasoning interface{}) *string {
+	obj, ok := reasoning.(map[string]interface{})
+	if !ok {
+		return nil
+	}
+	raw, ok := obj["effort"].(string)
+	if !ok {
+		return nil
+	}
+	effort := strings.TrimSpace(raw)
+	if effort == "" {
+		return nil
+	}
+	return &effort
 }
 
 // responsesTextFormatToOpenAI maps a Responses API text.format object to the
