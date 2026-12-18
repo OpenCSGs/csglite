@@ -49,6 +49,9 @@ func (s *Server) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 	if req.TopP != nil {
 		opts.TopP = *req.TopP
 	}
+	if req.TopK > 0 {
+		opts.TopK = int(req.TopK)
+	}
 	if req.MaxTokens > 0 {
 		opts.MaxTokens = req.MaxTokens
 	}
@@ -954,6 +957,9 @@ func anthropicRequestToProxyBody(req api.AnthropicMessageRequest, opts inference
 	}
 	if req.TopP != nil {
 		body["top_p"] = *req.TopP
+	}
+	if req.TopK > 0 {
+		body["top_k"] = int(req.TopK)
 	}
 	if stream {
 		body["stream_options"] = map[string]interface{}{"include_usage": true}
