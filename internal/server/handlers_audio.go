@@ -87,9 +87,7 @@ func (s *Server) handleOpenAIAudioTranscriptions(w http.ResponseWriter, r *http.
 	if audioTranscriptionUsesCloud(req) {
 		req.Source = "cloud"
 		if stream {
-			if err := s.streamCloudAudioTranscription(w, r.Context(), req); err != nil {
-				log.Printf("MODEL %s: cloud ASR stream proxy failed: %v", req.Model, err)
-			}
+			s.handleCloudAudioTranscriptionStream(w, r.Context(), req)
 			return
 		}
 		resp, err := s.transcribeCloudAudio(r.Context(), req)
@@ -106,9 +104,7 @@ func (s *Server) handleOpenAIAudioTranscriptions(w http.ResponseWriter, r *http.
 		if s.audioTranscriptionCanFallbackToCloud(r.Context(), req) {
 			req.Source = "cloud"
 			if stream {
-				if err := s.streamCloudAudioTranscription(w, r.Context(), req); err != nil {
-					log.Printf("MODEL %s: cloud ASR stream proxy failed: %v", req.Model, err)
-				}
+				s.handleCloudAudioTranscriptionStream(w, r.Context(), req)
 				return
 			}
 			resp, cloudErr := s.transcribeCloudAudio(r.Context(), req)
@@ -212,10 +208,14 @@ func writeAudioTranscriptionResponse(w http.ResponseWriter, req api.OpenAIAudioT
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func writeCloudAudioTranscriptionStream(w http.ResponseWriter, resp *api.OpenAIAudioTranscriptionResponse) {
+func setAudioSSEHeaders(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
+}
+
+func writeCloudAudioTranscriptionStream(w http.ResponseWriter, resp *api.OpenAIAudioTranscriptionResponse) {
+	setAudioSSEHeaders(w)
 	writeSSE(w, map[string]interface{}{
 		"text":     resp.Text,
 		"response": resp,
@@ -268,30 +268,43 @@ func (s *Server) transcribeCloudAudio(ctx context.Context, req api.OpenAIAudioTr
 	return &out, nil
 }
 
-func (s *Server) streamCloudAudioTranscription(w http.ResponseWriter, ctx context.Context, req api.OpenAIAudioTranscriptionRequest) error {
+func (s *Server) handleCloudAudioTranscriptionStream(w http.ResponseWriter, ctx context.Context, req api.OpenAIAudioTranscriptionRequest) {
+	wrote, err := s.streamCloudAudioTranscription(w, ctx, req)
+	if err == nil {
+		return
+	}
+	log.Printf("MODEL %s: cloud ASR stream proxy failed: %v", req.Model, err)
+	if wrote {
+		writeSSE(w, map[string]interface{}{
+			"error": err.Error(),
+			"done":  true,
+		})
+		return
+	}
+	writeOpenAIInferenceError(w, err)
+}
+
+func (s *Server) streamCloudAudioTranscription(w http.ResponseWriter, ctx context.Context, req api.OpenAIAudioTranscriptionRequest) (bool, error) {
 	req.Stream = true
 	httpReq, err := s.newCloudAudioTranscriptionRequest(ctx, req, "text/event-stream")
 	if err != nil {
-		return err
+		return false, err
 	}
 	resp, err := http.DefaultClient.Do(httpReq)
 	if err != nil {
-		return fmt.Errorf("cloud audio transcription request failed: %w", err)
+		return false, fmt.Errorf("cloud audio transcription request failed: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		respBody, readErr := io.ReadAll(resp.Body)
 		if readErr != nil {
-			return fmt.Errorf("reading cloud audio transcription error response: %w", readErr)
+			return false, fmt.Errorf("reading cloud audio transcription error response: %w", readErr)
 		}
 		message := strings.TrimSpace(string(respBody))
 		log.Printf("MODEL %s: cloud ASR stream transcription failed: status=%d content_type=%q body=%q", req.Model, resp.StatusCode, resp.Header.Get("Content-Type"), truncateLogString(message, 2048))
-		return inference.NewHTTPStatusError(resp.StatusCode, message)
+		return false, inference.NewHTTPStatusError(resp.StatusCode, message)
 	}
 
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
 	contentType := resp.Header.Get("Content-Type")
 	log.Printf("MODEL %s: cloud ASR stream response: content_type=%q transfer_encoding=%v", req.Model, contentType, resp.TransferEncoding)
 	if !strings.Contains(contentType, "text/event-stream") {
@@ -300,17 +313,18 @@ func (s *Server) streamCloudAudioTranscription(w http.ResponseWriter, ctx contex
 		}
 		respBody, readErr := io.ReadAll(resp.Body)
 		if readErr != nil {
-			return fmt.Errorf("reading cloud audio transcription response: %w", readErr)
+			return false, fmt.Errorf("reading cloud audio transcription response: %w", readErr)
 		}
 		var out api.OpenAIAudioTranscriptionResponse
 		if err := json.Unmarshal(respBody, &out); err != nil {
 			log.Printf("MODEL %s: cloud ASR stream response decode failed: content_type=%q body=%q err=%v", req.Model, contentType, truncateLogString(strings.TrimSpace(string(respBody)), 2048), err)
-			return fmt.Errorf("decoding cloud audio transcription response: %w", err)
+			return false, fmt.Errorf("decoding cloud audio transcription response: %w", err)
 		}
 		writeCloudAudioTranscriptionStream(w, &out)
-		return nil
+		return true, nil
 	}
 
+	wrote := false
 	var fullText strings.Builder
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), maxAudioFormFieldBytes)
@@ -328,6 +342,10 @@ func (s *Server) streamCloudAudioTranscription(w http.ResponseWriter, ctx contex
 		}
 		text, done := cloudAudioStreamChunkText(payload)
 		if text != "" {
+			if !wrote {
+				setAudioSSEHeaders(w)
+				wrote = true
+			}
 			fullText.WriteString(text)
 			writeSSE(w, map[string]interface{}{
 				"text": text,
@@ -339,16 +357,20 @@ func (s *Server) streamCloudAudioTranscription(w http.ResponseWriter, ctx contex
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("reading cloud audio transcription stream: %w", err)
+		return wrote, fmt.Errorf("reading cloud audio transcription stream: %w", err)
+	}
+	if !wrote {
+		setAudioSSEHeaders(w)
 	}
 	writeSSE(w, map[string]interface{}{
 		"text": fullText.String(),
 		"done": true,
 	})
-	return nil
+	return true, nil
 }
 
-func streamCloudPlainTextAudioTranscription(w http.ResponseWriter, r io.Reader) error {
+func streamCloudPlainTextAudioTranscription(w http.ResponseWriter, r io.Reader) (bool, error) {
+	wrote := false
 	var fullText strings.Builder
 	pending := make([]byte, 0, utf8.UTFMax)
 	buf := make([]byte, 32*1024)
@@ -360,6 +382,10 @@ func streamCloudPlainTextAudioTranscription(w http.ResponseWriter, r io.Reader) 
 			if emitLen > 0 {
 				text := strings.ToValidUTF8(string(chunkBytes[:emitLen]), "")
 				if text != "" {
+					if !wrote {
+						setAudioSSEHeaders(w)
+						wrote = true
+					}
 					fullText.WriteString(text)
 					writeSSE(w, map[string]interface{}{
 						"text": text,
@@ -373,12 +399,16 @@ func streamCloudPlainTextAudioTranscription(w http.ResponseWriter, r io.Reader) 
 			break
 		}
 		if err != nil {
-			return fmt.Errorf("reading cloud audio transcription text stream: %w", err)
+			return wrote, fmt.Errorf("reading cloud audio transcription text stream: %w", err)
 		}
 	}
 	if len(pending) > 0 {
 		text := strings.ToValidUTF8(string(pending), "")
 		if text != "" {
+			if !wrote {
+				setAudioSSEHeaders(w)
+				wrote = true
+			}
 			fullText.WriteString(text)
 			writeSSE(w, map[string]interface{}{
 				"text": text,
@@ -386,11 +416,14 @@ func streamCloudPlainTextAudioTranscription(w http.ResponseWriter, r io.Reader) 
 			})
 		}
 	}
+	if !wrote {
+		setAudioSSEHeaders(w)
+	}
 	writeSSE(w, map[string]interface{}{
 		"text": fullText.String(),
 		"done": true,
 	})
-	return nil
+	return true, nil
 }
 
 func validUTF8PrefixLength(data []byte) int {
