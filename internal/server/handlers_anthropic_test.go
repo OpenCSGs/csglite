@@ -1237,3 +1237,55 @@ func TestAnthropicContentBlocksSkipsBlankReasoningContent(t *testing.T) {
 		t.Fatalf("expected thinking block from message.reasoning, got %#v", blocks)
 	}
 }
+
+func TestStreamOpenAIChatAsAnthropicToolCallsWithoutIndex(t *testing.T) {
+	body := strings.Join([]string{
+		`data: {"choices":[{"index":0,"delta":{"tool_calls":[{"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{\"city\":"}}]}}]}`,
+		`data: {"choices":[{"index":0,"delta":{"tool_calls":[{"function":{"arguments":"\"NYC\"}"}}]}}]}`,
+		`data: {"choices":[{"index":0,"delta":{"tool_calls":[{"id":"call_2","type":"function","function":{"name":"get_time","arguments":"{\"tz\":"}}]}}]}`,
+		`data: {"choices":[{"index":0,"delta":{"tool_calls":[{"function":{"arguments":"\"UTC\"}"}}]}}]}`,
+		`data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`,
+		`data: [DONE]`,
+	}, "\n\n") + "\n\n"
+	w := httptest.NewRecorder()
+
+	if _, _, _, err := streamOpenAIChatAsAnthropic(w, strings.NewReader(body)); err != nil {
+		t.Fatalf("stream conversion failed: %v", err)
+	}
+
+	got := w.Body.String()
+	if !strings.Contains(got, `"id":"call_1"`) || !strings.Contains(got, `"name":"get_weather"`) {
+		t.Fatalf("expected first tool_use block for call_1, got:\n%s", got)
+	}
+	if !strings.Contains(got, `"id":"call_2"`) || !strings.Contains(got, `"name":"get_time"`) {
+		t.Fatalf("expected second tool_use block for call_2, got:\n%s", got)
+	}
+	if !strings.Contains(got, `"partial_json":"{\"city\":\"NYC\"}"`) {
+		t.Fatalf("expected call_1 arguments to stay intact, got:\n%s", got)
+	}
+	if !strings.Contains(got, `"partial_json":"{\"tz\":\"UTC\"}"`) {
+		t.Fatalf("expected call_2 arguments to stay intact, got:\n%s", got)
+	}
+}
+
+func TestStreamOpenAIChatAsAnthropicToolCallsWithoutIndexOrID(t *testing.T) {
+	body := strings.Join([]string{
+		`data: {"choices":[{"index":0,"delta":{"tool_calls":[{"type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"NYC\"}"}}]}}]}`,
+		`data: {"choices":[{"index":0,"delta":{"tool_calls":[{"type":"function","function":{"name":"get_time","arguments":"{\"tz\":\"UTC\"}"}}]}}]}`,
+		`data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`,
+		`data: [DONE]`,
+	}, "\n\n") + "\n\n"
+	w := httptest.NewRecorder()
+
+	if _, _, _, err := streamOpenAIChatAsAnthropic(w, strings.NewReader(body)); err != nil {
+		t.Fatalf("stream conversion failed: %v", err)
+	}
+
+	got := w.Body.String()
+	if !strings.Contains(got, `"name":"get_weather"`) || !strings.Contains(got, `"name":"get_time"`) {
+		t.Fatalf("expected both tool_use blocks when index and id are omitted, got:\n%s", got)
+	}
+	if !strings.Contains(got, `"partial_json":"{\"city\":\"NYC\"}"`) || !strings.Contains(got, `"partial_json":"{\"tz\":\"UTC\"}"`) {
+		t.Fatalf("expected both tool call arguments to stay separate, got:\n%s", got)
+	}
+}
