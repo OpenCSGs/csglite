@@ -1759,3 +1759,100 @@ func TestHandleOpenAIResponsesForwardsTextFormat(t *testing.T) {
 		})
 	}
 }
+
+func TestHandleOpenAIResponses_ForwardsReasoningEffort(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want interface{}
+	}{
+		{
+			name: "forwards effort",
+			body: `{"model":"test/model","input":"solve","reasoning":{"effort":"high"}}`,
+			want: "high",
+		},
+		{
+			name: "trims effort whitespace",
+			body: `{"model":"test/model","input":"solve","reasoning":{"effort":" low "}}`,
+			want: "low",
+		},
+		{
+			name: "forwards effort with tools",
+			body: `{"model":"test/model","input":"solve","reasoning":{"effort":"medium"},"tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}}]}`,
+			want: "medium",
+		},
+		{
+			name: "omits when reasoning absent",
+			body: `{"model":"test/model","input":"solve"}`,
+			want: nil,
+		},
+		{
+			name: "omits when reasoning null",
+			body: `{"model":"test/model","input":"solve","reasoning":null}`,
+			want: nil,
+		},
+		{
+			name: "omits when reasoning not object",
+			body: `{"model":"test/model","input":"solve","reasoning":"high"}`,
+			want: nil,
+		},
+		{
+			name: "omits when effort missing",
+			body: `{"model":"test/model","input":"solve","reasoning":{}}`,
+			want: nil,
+		},
+		{
+			name: "omits when effort null",
+			body: `{"model":"test/model","input":"solve","reasoning":{"effort":null}}`,
+			want: nil,
+		},
+		{
+			name: "omits when effort blank",
+			body: `{"model":"test/model","input":"solve","reasoning":{"effort":"   "}}`,
+			want: nil,
+		},
+		{
+			name: "omits when effort not string",
+			body: `{"model":"test/model","input":"solve","reasoning":{"effort":123}}`,
+			want: nil,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := &fakeChatCompletionEngine{
+				resp: api.OpenAIChatResponse{
+					ID:      "chatcmpl-test",
+					Object:  "chat.completion",
+					Created: 123,
+					Model:   "test/model",
+					Choices: []api.OpenAIChoice{{
+						Index:   0,
+						Message: &api.Message{Role: "assistant", Content: "ok"},
+					}},
+				},
+			}
+			s := newTestServerWithConfig(t, &config.Config{ModelDir: t.TempDir()})
+			s.engines["test/model"] = &managedEngine{engine: engine, numCtx: 8192, numParallel: 1}
+
+			req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(tc.body))
+			w := httptest.NewRecorder()
+
+			s.handleOpenAIResponses(w, req)
+
+			if w.Code != http.StatusOK {
+				t.Fatalf("unexpected status code: %d body=%s", w.Code, w.Body.String())
+			}
+			got, exists := engine.lastReq["reasoning_effort"]
+			if tc.want == nil {
+				if exists {
+					t.Fatalf("reasoning_effort = %#v, want unset", got)
+				}
+				return
+			}
+			if got != tc.want {
+				t.Fatalf("reasoning_effort = %#v, want %#v", got, tc.want)
+			}
+		})
+	}
+}
