@@ -204,7 +204,7 @@ func (s *Server) tryNativeAnthropicMessages(
 		capture := &streamUsageCapture{}
 		_, err = io.Copy(openAIStreamWriter{ResponseWriter: w}, io.TeeReader(resp.Body, capture))
 		recordInput, recordOutput := inputTokens, 0
-		if capturedInput, capturedOutput, ok := capture.usage(); ok {
+		if capturedInput, capturedOutput, ok := capture.anthropicUsage(); ok {
 			if capturedInput > 0 {
 				recordInput = capturedInput
 			}
@@ -241,8 +241,10 @@ func (s *Server) tryNativeAnthropicMessages(
 			} `json:"content"`
 		}
 		if json.Unmarshal(body, &envelope) == nil {
-			recordInput := envelope.Usage.InputTokens
-			if recordInput == 0 {
+			recordInput := max(0, envelope.Usage.InputTokens) +
+				max(0, envelope.Usage.CacheCreationInputTokens) +
+				max(0, envelope.Usage.CacheReadInputTokens)
+			if recordInput <= 0 {
 				recordInput = inputTokens
 				r = markUsageEstimated(r)
 			}

@@ -105,10 +105,23 @@ func (c *streamUsageCapture) Write(p []byte) (int, error) {
 // fall back to its own estimate.
 func (c *streamUsageCapture) usage() (int, int, bool) {
 	result := observationResponseUsageFromBodies(c.tail)
-	if result.inputTokens <= 0 && result.outputTokens <= 0 {
+	inputTokens := max(result.inputTokens, result.eligibleTokens)
+	if inputTokens <= 0 && result.outputTokens <= 0 {
 		return 0, 0, false
 	}
-	return int(result.inputTokens), int(result.outputTokens), true
+	return int(inputTokens), int(result.outputTokens), true
+}
+
+// anthropicUsage reports token counts from a native Anthropic SSE stream,
+// summing uncached input_tokens with cache_creation_input_tokens and
+// cache_read_input_tokens as defined by the Anthropic Messages API.
+func (c *streamUsageCapture) anthropicUsage() (int, int, bool) {
+	result := observationResponseUsageFromBodies(c.tail)
+	inputTokens := max(result.inputTokens+result.readTokens+result.creationTokens, result.eligibleTokens)
+	if inputTokens <= 0 && result.outputTokens <= 0 {
+		return 0, 0, false
+	}
+	return int(inputTokens), int(result.outputTokens), true
 }
 
 // extractOpenAIStreamContent scans captured SSE bytes from an OpenAI streaming
