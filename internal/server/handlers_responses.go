@@ -994,12 +994,22 @@ func buildResponsesFunctionCallItem(call api.ToolCall, index int, status string)
 }
 
 func responsesUsageFromOpenAI(resp api.OpenAIChatResponse, inputTokens int, outputText string) map[string]interface{} {
-	if resp.Usage.TotalTokens > 0 {
+	if resp.Usage.TotalTokens > 0 || resp.Usage.PromptTokens > 0 || resp.Usage.CompletionTokens > 0 {
 		input, output := openAIUsageTokens(resp)
+		if input == 0 {
+			input = inputTokens
+		}
+		if output == 0 && resp.Usage.CompletionTokens == 0 {
+			output = estimateAnthropicTokens(outputText)
+		}
+		total := resp.Usage.TotalTokens
+		if total == 0 {
+			total = input + output
+		}
 		return map[string]interface{}{
 			"input_tokens":  input,
 			"output_tokens": output,
-			"total_tokens":  resp.Usage.TotalTokens,
+			"total_tokens":  total,
 		}
 	}
 
