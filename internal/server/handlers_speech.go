@@ -152,6 +152,10 @@ func (s *Server) streamAudioSpeech(w http.ResponseWriter, r *http.Request, eng t
 		if writeSpeechRequestFault(w, err) {
 			return
 		}
+		if isRoutedEngine(eng) {
+			writeOpenAIInferenceError(w, err)
+			return
+		}
 		s.closeTTSEngine(req.Model)
 		writeOpenAIError(w, http.StatusInternalServerError, "server_error", err.Error())
 		return
