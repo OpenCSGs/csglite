@@ -20083,6 +20083,9 @@
           "top_p": {
             "type": "number"
           },
+          "top_k": {
+            "type": "integer"
+          },
           "stop_sequences": {
             "type": "array",
             "items": {
