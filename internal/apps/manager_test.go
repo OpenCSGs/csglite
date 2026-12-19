@@ -53,7 +53,7 @@ func TestClaudeInstallerMirrorURLsUseCurrentRepoScripts(t *testing.T) {
 		t.Fatal("claude-code spec not found")
 	}
 
-	wantUnix := repoRawBaseURL + "/internal/apps/scripts/claude-code-install.sh"
+	wantUnix := appScriptsBaseURL + "/claude-code-install.sh"
 	if claude.unix == nil || claude.unix.mirrorURL != wantUnix {
 		got := "<nil>"
 		if claude.unix != nil {
@@ -62,7 +62,7 @@ func TestClaudeInstallerMirrorURLsUseCurrentRepoScripts(t *testing.T) {
 		t.Fatalf("claude-code unix mirrorURL = %q, want %q", got, wantUnix)
 	}
 
-	wantWindows := repoRawBaseURL + "/internal/apps/scripts/claude-code-install.ps1"
+	wantWindows := appScriptsBaseURL + "/claude-code-install.ps1"
 	if claude.windows == nil || claude.windows.mirrorURL != wantWindows {
 		got := "<nil>"
 		if claude.windows != nil {

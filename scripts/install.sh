@@ -22,10 +22,11 @@ INSTALL_PATH_PROFILE=""
 INSTALL_PATH_DIR=""
 
 GITHUB_API="https://api.github.com/repos"
-GITLAB_HOST="https://git-devops.opencsg.com"
-GITLAB_API="${GITLAB_HOST}/api/v4/projects"
-GITLAB_CSGHUB_ID="392"
-GITLAB_LLAMA_ID="393"
+SCION_HOST="${CSGHUB_LITE_SCION_HOST:-https://scion.opencsg.com}"
+SCION_REPO="${CSGHUB_LITE_SCION_REPO:-OpenCSG-Community/csglite}"
+SCION_DL_BASE="${SCION_HOST%/}/hub/v1/dl/${SCION_REPO}"
+LLAMA_SCION_REPO="${CSGHUB_LITE_LLAMA_SCION_REPO:-OpenCSG-Community/llama-cpp}"
+LLAMA_SCION_BASE_URL="${CSGHUB_LITE_LLAMA_SCION_BASE_URL:-${SCION_HOST%/}/hub/v1/dl/${LLAMA_SCION_REPO}/download}"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -156,26 +157,26 @@ try_download_text() {
     return 1
 }
 
-# Region-aware file download: GitLab first for CN, GitHub first for INTL
+# Region-aware file download: domestic mirror first for CN, GitHub first for INTL
 region_download() {
     _rd_dest="$1"
     _rd_github="$2"
-    _rd_gitlab="$3"
+    _rd_mirror="$3"
     if [ "$REGION" = "CN" ]; then
-        try_download "$_rd_dest" "$_rd_gitlab" "$_rd_github"
+        try_download "$_rd_dest" "$_rd_mirror" "$_rd_github"
     else
-        try_download "$_rd_dest" "$_rd_github" "$_rd_gitlab"
+        try_download "$_rd_dest" "$_rd_github" "$_rd_mirror"
     fi
 }
 
 # Region-aware text download
 region_download_text() {
     _rdt_github="$1"
-    _rdt_gitlab="$2"
+    _rdt_mirror="$2"
     if [ "$REGION" = "CN" ]; then
-        try_download_text "$_rdt_gitlab" "$_rdt_github"
+        try_download_text "$_rdt_mirror" "$_rdt_github"
     else
-        try_download_text "$_rdt_github" "$_rdt_gitlab"
+        try_download_text "$_rdt_github" "$_rdt_mirror"
     fi
 }
 
@@ -572,16 +573,39 @@ cleanup_previous_binary() {
     warn "Remove it later if you no longer need it: $(privileged_prefix)rm -f ${_old_bin}"
 }
 
-get_latest_version() {
+get_latest_version_scion() {
+    _scion_raw="$(try_download_text "${SCION_DL_BASE}/latest" 2>/dev/null || true)"
+    _scion_tag="$(printf "%s\n" "$_scion_raw" | tr -d '\r' | sed -n '1s/^[[:space:]]*//;1s/[[:space:]]*$//p')"
+    if printf "%s\n" "$_scion_tag" | grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+'; then
+        case "$_scion_tag" in
+            v*) printf "%s\n" "$_scion_tag" ;;
+            *)  printf "v%s\n" "$_scion_tag" ;;
+        esac
+        return 0
+    fi
+    return 1
+}
+
+get_latest_version_github() {
     _gh_url="${GITHUB_API}/${REPO}/releases/latest"
-    _gl_url="${GITLAB_API}/${GITLAB_CSGHUB_ID}/releases/permalink/latest"
-    _json="$(region_download_text "$_gh_url" "$_gl_url" 2>/dev/null || true)"
+    _json="$(try_download_text "$_gh_url" 2>/dev/null || true)"
     if [ -n "$_json" ]; then
-        _tag="$(printf "%s\n" "$_json" | grep '"tag_name"' | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/')"
+        _tag="$(printf "%s\n" "$_json" | grep '"tag_name"' | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/' | head -1)"
         if [ -n "$_tag" ]; then
             printf "%s\n" "$_tag"
             return 0
         fi
+    fi
+    return 1
+}
+
+get_latest_version() {
+    if [ "$REGION" = "CN" ]; then
+        get_latest_version_scion && return 0
+        get_latest_version_github && return 0
+    else
+        get_latest_version_github && return 0
+        get_latest_version_scion && return 0
     fi
     return 1
 }
@@ -614,14 +638,14 @@ install_llama_server() {
     ARCH="$(detect_arch)"
 
     _llama_tag="${LLAMA_CPP_DEFAULT_TAG}"
-    _gl_url="${GITLAB_API}/${GITLAB_LLAMA_ID}/releases/${_llama_tag}"
-    # Only our own GitLab release metadata may feed the ROCm series scan below.
+    _scion_manifest_url="${LLAMA_SCION_BASE_URL%/}/${_llama_tag}/assets.txt"
+    # Only our own Scion mirror manifest may feed the ROCm series scan below.
     # Upstream publishes its Linux ROCm assets from ubuntu-24.04 (they need
     # GLIBC_2.38 and die on the 22.04 hosts this installer targets), so reading
     # GitHub metadata here is how a 24.04 build once reached a 22.04 host.
-    _llama_json="$(try_download_text "$_gl_url" 2>/dev/null || true)"
+    _llama_json="$(try_download_text "$_scion_manifest_url" 2>/dev/null || true)"
     if [ -z "$_llama_json" ]; then
-        warn "Failed to query llama.cpp release metadata for ${_llama_tag}; continuing with the pinned tag."
+        warn "Failed to query llama.cpp mirror manifest for ${_llama_tag}; continuing with the pinned tag."
     fi
 
     # Compare local and remote versions to skip unnecessary downloads.
@@ -714,7 +738,7 @@ install_llama_server() {
                     fi
                     # Unlike CUDA, the series is part of our ROCm asset name, so a
                     # fixed-name candidate cannot cover it. Scan only our own
-                    # GitLab release metadata (see the fetch above); upstream's
+                    # Scion mirror manifest (see the fetch above); upstream's
                     # 24.04 ROCm builds must never become candidates.
                     add_release_candidates "llama-${_llama_tag}-bin-ubuntu-rocm-[0-9]+\\.[0-9]+-${_arch_token}\\.tar\\.gz"
                     add_candidate "llama-${_llama_tag}-bin-ubuntu-vulkan-${_arch_token}.tar.gz"
@@ -735,9 +759,9 @@ install_llama_server() {
     _llama_asset=""
     for _candidate in $_candidates; do
         _github_dl="https://github.com/${LLAMA_CPP_REPO}/releases/download/${_llama_tag}/${_candidate}"
-        _gitlab_dl="${GITLAB_API}/${GITLAB_LLAMA_ID}/packages/generic/llama-cpp/${_llama_tag}/${_candidate}"
+        _mirror_dl="${LLAMA_SCION_BASE_URL%/}/${_llama_tag}/${_candidate}"
         _archive="${_tmpdir}/${_candidate}"
-        if region_download "$_archive" "$_github_dl" "$_gitlab_dl"; then
+        if region_download "$_archive" "$_github_dl" "$_mirror_dl"; then
             _llama_asset="$_candidate"
             _downloaded=true
             break
@@ -1082,6 +1106,11 @@ main() {
         if [ -z "$VERSION" ]; then
             error "Could not determine latest version. Set CSGHUB_LITE_VERSION env var manually."
         fi
+    else
+        case "$VERSION" in
+            v*) ;;
+            *)  VERSION="v${VERSION}" ;;
+        esac
     fi
     info "Version: ${VERSION}"
 
@@ -1092,11 +1121,11 @@ main() {
     ARCHIVE_NAME="${BINARY_NAME}_${VERSION#v}_${OS}-${ARCH}.${EXT}"
 
     _github_url="https://github.com/${REPO}/releases/download/${VERSION}/${ARCHIVE_NAME}"
-    _gitlab_url="${GITLAB_API}/${GITLAB_CSGHUB_ID}/packages/generic/${BINARY_NAME}/${VERSION#v}/${ARCHIVE_NAME}"
+    _mirror_url="${SCION_DL_BASE}/download/${VERSION}/${ARCHIVE_NAME}"
 
     TMPDIR="$(mktemp -d)"
     ARCHIVE_PATH="${TMPDIR}/${ARCHIVE_NAME}"
-    if ! region_download "$ARCHIVE_PATH" "$_github_url" "$_gitlab_url"; then
+    if ! region_download "$ARCHIVE_PATH" "$_github_url" "$_mirror_url"; then
         rm -rf "$TMPDIR"
         error "Failed to download ${BINARY_NAME} ${VERSION}."
     fi

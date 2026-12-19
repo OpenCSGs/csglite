@@ -1,5 +1,5 @@
 ---
-description: Network proxy conventions for accessing GitHub (external) vs GitLab (internal)
+description: Network proxy conventions for accessing GitHub (external) vs Scion/OSS (direct)
 alwaysApply: true
 ---
 

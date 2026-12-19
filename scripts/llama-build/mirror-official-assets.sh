@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Mirror official ggml-org/llama.cpp release assets to GitLab generic packages.
+# Mirror supported official ggml-org/llama.cpp release assets to Scion
+# (OpenCSG-Community/llama-cpp).
 #
 # Upstream's Linux CUDA and ROCm jobs run on Ubuntu 24.04, so those tarballs need
 # GLIBC_2.38 and cannot start on the 22.04 runtime images csghub-lite ships.
-# scripts/llama-build/rebuild-upload-*.sh builds those locally instead, and the
-# companion Linux cudart archives are skipped with them. Everything else upstream
-# publishes is mirrored verbatim under its official filename.
+# scripts/llama-build/rebuild-upload-*.sh builds those 3 packages locally instead.
+# Scion caps each release at 20 assets, so this script mirrors only the official
+# macOS, Ubuntu CPU/Vulkan, and Windows packages that csghub-lite / csglite-client
+# support (leaving room for the 3 local Ubuntu 22.04 GPU builds + assets.txt).
 #
 # Usage:
 #   ./scripts/llama-build/mirror-official-assets.sh [tag] [--dry-run]
@@ -52,8 +54,8 @@ echo "=== release metadata: ggml-org/llama.cpp ${TAG} ==="
 curl -fsSL -o "${RELEASE_JSON}" \
   "https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/${TAG}"
 
-# Upstream Linux CUDA/ROCm builds and their cudart companions are 24.04 artifacts
-# that this repository must not serve to 22.04 hosts.
+# Allowlist only the official assets csghub-lite / csglite-client support so
+# official assets + 3 local Ubuntu 22.04 GPU builds + assets.txt stay <= 20.
 python3 - "${RELEASE_JSON}" "${TAG}" >"${OUT}/mirror-list-${TAG}.txt" <<'PY'
 import json
 import re
@@ -63,24 +65,36 @@ release_path, tag = sys.argv[1], sys.argv[2]
 with open(release_path, encoding="utf-8") as handle:
     release = json.load(handle)
 
-skip_patterns = [
-    re.compile(rf"^llama-{re.escape(tag)}-bin-ubuntu-cuda-[0-9.]+-(x64|arm64)\.tar\.gz$"),
-    re.compile(rf"^llama-{re.escape(tag)}-bin-ubuntu-rocm-[0-9.]+-x64\.tar\.gz$"),
-    re.compile(rf"^cudart-llama-{re.escape(tag)}-bin-ubuntu-cuda-[0-9.]+-(x64|arm64)\.tar\.gz$"),
+et = re.escape(tag)
+allow_patterns = [
+    re.compile(rf"^llama-{et}-bin-macos-(arm64|x64)\.tar\.gz$"),
+    re.compile(rf"^llama-{et}-bin-ubuntu-(x64|arm64)\.tar\.gz$"),
+    re.compile(rf"^llama-{et}-bin-ubuntu-vulkan-(x64|arm64)\.tar\.gz$"),
+    re.compile(rf"^llama-{et}-bin-win-cpu-(x64|arm64)\.zip$"),
+    re.compile(rf"^llama-{et}-bin-win-vulkan-(x64|arm64)\.zip$"),
+    re.compile(rf"^llama-{et}-bin-win-cuda-[0-9.]+-x64\.zip$"),
+    re.compile(r"^cudart-llama-bin-win-cuda-[0-9.]+-x64\.zip$"),
+    re.compile(rf"^llama-{et}-bin-win-rocm-[0-9.]+-x64\.zip$"),
 ]
 
 mirror, skipped = [], []
 for asset in release.get("assets", []):
     name = asset["name"]
-    if any(pattern.match(name) for pattern in skip_patterns):
-        skipped.append(name)
-    else:
+    if any(pattern.match(name) for pattern in allow_patterns):
         mirror.append(name)
+    else:
+        skipped.append(name)
+
+# Leave 4 slots for 3 local Ubuntu 22.04 GPU builds + assets.txt (Scion max=20).
+if len(mirror) > 16:
+    raise SystemExit(
+        f"refusing to mirror {len(mirror)} official assets (>16); would exceed Scion 20-asset release cap"
+    )
 
 for name in sorted(mirror):
     print(name)
 for name in sorted(skipped):
-    print(f"# skipped (local 22.04 build covers this): {name}", file=sys.stderr)
+    print(f"# skipped (unsupported or built locally on 22.04): {name}", file=sys.stderr)
 PY
 
 MIRROR_LIST="${OUT}/mirror-list-${TAG}.txt"
@@ -139,4 +153,5 @@ while IFS= read -r name; do
   llama_build_upload_tarball "${TAG}" "${OUT}/${name}"
 done <"${MIRROR_LIST}"
 
+llama_build_update_manifest "${TAG}"
 echo "mirrored ${MIRROR_COUNT} official assets for ${TAG}."

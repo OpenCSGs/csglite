@@ -93,11 +93,12 @@ Use the official GitHub release tag for everything upstream publishes:
   Ubuntu CPU x64/arm64, Windows CPU/CUDA where `ggml-org` ships tarballs/zip,
   etc. Mirror them with
   `scripts/llama-build/mirror-official-assets.sh <tag>`, which lists the release
-  assets, downloads from
+  assets, downloads the supported macOS/Linux/Windows archives from
   `https://github.com/ggml-org/llama.cpp/releases/download/<tag>/…`, verifies
-  each archive, and uploads the same filenames to GitLab generic packages
-  (`llama-cpp/<tag>/`). Keep GitLab filenames aligned with official release
-  names, and assert the mirrored count with `LLAMA_MIRROR_EXPECTED=<n>`.
+  each archive, uploads the same filenames to the Scion release on
+  `OpenCSG-Community/llama-cpp`, and updates `assets.txt`. Keep filenames
+  aligned with official release names, and keep total assets per Scion release
+  <= 20 (15-16 official + 3 local Ubuntu 22.04 GPU builds + `assets.txt`).
 - **Never** mirror the versioned Linux CUDA names
   (`llama-<tag>-bin-ubuntu-cuda-<version>-<arch>.tar.gz`,
   `cudart-llama-<tag>-bin-ubuntu-cuda-<version>-<arch>.tar.gz`): upstream has
@@ -108,15 +109,16 @@ Use the official GitHub release tag for everything upstream publishes:
   `llama-<tag>-bin-ubuntu-cuda-12.4-<arch>.tar.gz` is separate — that name is
   this repository's own 22.04 mirror for tags before b9158.)
 
-`scripts/install.sh` / `scripts/install.ps1` already prefer GitLab mirrors but
-fall back to GitHub; keep GitLab filenames aligned with official release names.
+`scripts/install.sh` / `scripts/install.ps1` already prefer the domestic Scion
+mirror (`OpenCSG-Community/llama-cpp`) but fall back to GitHub; keep Scion
+filenames aligned with official release names.
 
 ### Ubuntu Linux CUDA — local Docker build only
 
 Upstream has published Linux CUDA tarballs since b11541, but builds them on
 Ubuntu 24.04. **Do not** mirror them, and **do not** treat
 `hybridgroup/llama-cpp-builder` (or any third-party CI image) as the sync source
-for GitLab mirrors either: those builds often target Ubuntu 24.04 and break on
+for Scion mirrors either: those builds often target Ubuntu 24.04 and break on
 22.04 (`GLIBC_2.38`, `GLIBCXX_3.4.32`).
 
 For each new tag, after version lockstep is updated:
@@ -124,7 +126,9 @@ For each new tag, after version lockstep is updated:
 1. Build with `scripts/llama-build/` (Ubuntu 22.04, pinned CUDA devel image).
 2. Verify on 22.04 (see below).
 3. Upload `llama-<tag>-bin-ubuntu-cuda-x64.tar.gz` and
-   `llama-<tag>-bin-ubuntu-cuda-arm64.tar.gz` to GitLab.
+   `llama-<tag>-bin-ubuntu-cuda-arm64.tar.gz` to the Scion release on
+   `OpenCSG-Community/llama-cpp` (the upload script refreshes `assets.txt`
+   automatically).
 
 Use `hybridgroup/llama-cpp-builder` only as an optional **layout reference** (tar
 paths, CUDA naming), not as a binary to re-upload.
@@ -140,18 +144,19 @@ them.** Treat ROCm exactly like CUDA: build it locally on 22.04.
 The ROCm series in the filename is not cosmetic. `scripts/install.sh` derives it
 from the host (`CSGHUB_LITE_LLAMA_ROCM_VERSION`, `/opt/rocm/.info/version`,
 `hipcc`) and asks for that exact series first. If that package is missing it
-falls back to a series scan, but the scan reads **only our own GitLab release
-metadata**, so it can only ever surface a package we mirrored — it cannot reach
-upstream's 24.04 builds. Mirror the series that `docker/rocm/Dockerfile` actually
-runs (currently 7.2) for every tag, or ROCm hosts silently lose the ROCm build
-and drop to the Vulkan/generic asset instead.
+falls back to a series scan, but the scan reads **only our own Scion mirror
+manifest (`assets.txt` in `OpenCSG-Community/llama-cpp`)**, so it can only ever
+surface a package we mirrored — it cannot reach upstream's 24.04 builds. Mirror
+the series that `docker/rocm/Dockerfile` actually runs (currently 7.2) for every
+tag, or ROCm hosts silently lose the ROCm build and drop to the Vulkan/generic
+asset instead.
 
 For each new tag, after version lockstep is updated:
 
 1. Build with `scripts/llama-build/rebuild-upload-rocm-x64.sh` (Ubuntu 22.04,
    pinned `rocm/dev-ubuntu-22.04:<series>-complete` image).
 2. Verify on 22.04 (see below).
-3. Upload `llama-<tag>-bin-ubuntu-rocm-<series>-x64.tar.gz` to GitLab.
+3. Upload `llama-<tag>-bin-ubuntu-rocm-<series>-x64.tar.gz` to Scion.
 
 `GPU_TARGETS` defaults to the gfx coverage of the last mirrored ROCm package
 (b9158): `gfx908;gfx942;gfx1030;gfx1100;gfx1101;gfx1102;gfx1150;gfx1151;gfx1200;gfx1201`.
@@ -160,9 +165,9 @@ and package size roughly linearly.
 
 ## Ubuntu CUDA Mirror
 
-Linux CUDA packages are **built locally**, then mirrored to GitLab generic
-packages (project `393`, package `llama-cpp`) so `scripts/install.sh` can
-download them on Ubuntu 22.04 hosts.
+Linux CUDA packages are **built locally**, then mirrored to the Scion release on
+`OpenCSG-Community/llama-cpp` so `scripts/install.sh` can download them on
+Ubuntu 22.04 hosts.
 
 **Use the checked-in scripts:** [`scripts/llama-build/README.md`](../../scripts/llama-build/README.md)
 
@@ -177,7 +182,7 @@ Packages built on Ubuntu **24.04** (upstream's ROCm job, or hybridgroup amd64 CI
 images) link against `GLIBC_2.38` / `GLIBCXX_3.4.32` and fail on 22.04 with
 errors like `version 'GLIBC_2.38' not found`. Always compile inside
 `nvidia/cuda:12.9.1-devel-ubuntu22.04` (CUDA) or
-`rocm/dev-ubuntu-22.04:<series>-complete` (ROCm) for GitLab mirrors intended for
+`rocm/dev-ubuntu-22.04:<series>-complete` (ROCm) for Scion mirrors intended for
 22.04 users.
 
 ### Local Docker images (reuse)
@@ -197,7 +202,7 @@ is already present.
 
 Workdirs (`scripts/llama-build/work/`) are gitignored; only scripts are committed.
 
-### GitLab packages (b11541 reference)
+### Scion mirror packages (b11541 reference)
 
 | Arch | Filename | Tar layout |
 |------|----------|------------|
@@ -255,7 +260,7 @@ Older layout references for comparison only:
 ### Verify before upload
 
 1. Tar layout matches the reference package for that arch (see
-   `compare-with-gitlab.sh`).
+   `compare-with-scion.sh`).
 2. `libggml-cuda.so` (CUDA) or `libggml-hip.so` (ROCm) present; `file` reports
    correct architecture.
 3. In the **22.04 CUDA image** on the matching platform, with packaged `lib/` on
@@ -283,18 +288,12 @@ install `cuda-libraries-<major>-<minor>` unless
 
 ### Upload
 
-- Load `GITLAB_TOKEN` from `local/secrets.env` only; `unset` proxy before GitLab.
-- URL:
-  `https://git-devops.opencsg.com/api/v4/projects/393/packages/generic/llama-cpp/<tag>/<filename>`
+- Load `SCION_TOKEN` from `local/secrets.env` only; `unset` proxy before Scion.
+- Download URL:
+  `https://scion.opencsg.com/hub/v1/dl/OpenCSG-Community/llama-cpp/download/<tag>/<filename>`
 - Re-download and compare SHA256 after upload when validating.
-- A Generic Package upload is not a completed publish. For every new llama.cpp
-  tag, create or update the matching GitLab Release in project `393` in the same
-  task and add package-type asset links for every mirrored artifact.
-- Before reporting completion, verify that the tag appears on the GitLab
-  Releases page and that each linked package URL is downloadable. Do not leave
-  a new tag visible only under Packages.
-- Release `b9158` already links these filenames; replacing the generic package
-  updates the release asset.
+- Confirm `assets.txt` is refreshed and publicly readable after uploading, and
+  that total assets on the release stay within Scion's 20-asset limit.
 
 ### macOS repack
 

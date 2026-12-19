@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compare a local tarball with the GitLab package (layout + Ubuntu 22.04 runtime).
+# Compare a local tarball with the Scion mirror package (layout + Ubuntu 22.04 runtime).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -41,7 +41,7 @@ fi
 
 unset https_proxy http_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy 2>/dev/null || true
 curl -fsSL -o "${REF}" \
-  "${LLAMA_BUILD_GITLAB_API}/projects/${LLAMA_BUILD_GITLAB_PROJECT_ID}/packages/generic/llama-cpp/${TAG}/${TAR}"
+  "${LLAMA_BUILD_SCION_DL_BASE%/}/${TAG}/${TAR}"
 
 WORKDIR="$(mktemp -d)"
 trap 'rm -rf "${WORKDIR}"' EXIT

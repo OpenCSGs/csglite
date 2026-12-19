@@ -69,8 +69,11 @@ export interface AIAppRuntimeState {
   logLines: string[];
 }
 
+const appScriptsBaseURL =
+  "https://scion.opencsg.com/hub/v1/dl/OpenCSG-Community/apps/download/v1";
+
 const claudeCodeInstallScriptURL =
-  "https://git-devops.opencsg.com/opensource/csghub-lite/-/raw/main/internal/apps/scripts/claude-code-install.sh";
+  `${appScriptsBaseURL}/claude-code-install.sh`;
 
 export const aiAppCategoryOptions: Array<{ id: "all" | AIAppCategory; label: LocalizedText }> = [
   { id: "all", label: { en: "All", zh: "全部" } },
@@ -194,7 +197,7 @@ export const aiAppsCatalog: AIAppCatalogEntry[] = [
       en: "By default the installer reads a versioned OpenCode mirror and wires the launcher locally; set CSGHUB_LITE_OPEN_CODE_DIST_BASE_URL only when testing another mirror.",
       zh: "默认从版本化的 OpenCode 镜像读取发布包并在本地配置启动命令；仅在测试其他镜像时才需要设置 CSGHUB_LITE_OPEN_CODE_DIST_BASE_URL。",
     },
-    commandPreview: "curl -fsSL https://git-devops.opencsg.com/opensource/apps/-/raw/main/open-code/install.sh | bash",
+    commandPreview: `curl -fsSL ${appScriptsBaseURL}/open-code-install.sh | bash`,
     liveLogsReady: true,
     plannedSteps: [
       {
@@ -238,7 +241,7 @@ export const aiAppsCatalog: AIAppCatalogEntry[] = [
       en: "By default the installer reads a versioned Open Code Review mirror and wires the ocr launcher locally; set CSGHUB_LITE_OPEN_CODE_REVIEW_DIST_BASE_URL only when testing another mirror.",
       zh: "默认从版本化的 Open Code Review 镜像读取二进制并配置 ocr 启动命令；仅在测试其他镜像时才需要设置 CSGHUB_LITE_OPEN_CODE_REVIEW_DIST_BASE_URL。",
     },
-    commandPreview: "curl -fsSL https://git-devops.opencsg.com/opensource/apps/-/raw/main/open-code-review/install.sh | bash",
+    commandPreview: `curl -fsSL ${appScriptsBaseURL}/open-code-review-install.sh | bash`,
     liveLogsReady: true,
     plannedSteps: [
       {
@@ -282,7 +285,7 @@ export const aiAppsCatalog: AIAppCatalogEntry[] = [
       en: "For domestic environments, prepare a proxy or mirror the installer resources internally before running the setup.",
       zh: "国内环境建议先准备代理，或将安装资源镜像到内网后再执行安装。",
     },
-    commandPreview: "curl -fsSL https://git-devops.opencsg.com/opensource/apps/-/raw/main/openclaw/install.sh | bash",
+    commandPreview: `curl -fsSL ${appScriptsBaseURL}/openclaw-install.sh | bash`,
     liveLogsReady: true,
     plannedSteps: [
       {
@@ -326,7 +329,7 @@ export const aiAppsCatalog: AIAppCatalogEntry[] = [
       en: "By default the installer reads a versioned Codex mirror and wires the launcher locally; set CSGHUB_LITE_CODEX_DIST_BASE_URL only when testing another mirror.",
       zh: "默认从版本化的 Codex 镜像读取发布包并在本地配置启动命令；仅在测试其他镜像时才需要设置 CSGHUB_LITE_CODEX_DIST_BASE_URL。",
     },
-    commandPreview: "curl -fsSL https://git-devops.opencsg.com/opensource/apps/-/raw/main/codex/install.sh | bash",
+    commandPreview: `curl -fsSL ${appScriptsBaseURL}/codex-install.sh | bash`,
     liveLogsReady: true,
     plannedSteps: [
       {
@@ -370,7 +373,7 @@ export const aiAppsCatalog: AIAppCatalogEntry[] = [
       en: "By default the installer reads a versioned Codex App mirror; set CSGHUB_LITE_CODEX_APP_DIST_BASE_URL only when testing another mirror.",
       zh: "默认从版本化的 Codex App 镜像读取桌面安装包；仅在测试其他镜像时才需要设置 CSGHUB_LITE_CODEX_APP_DIST_BASE_URL。",
     },
-    commandPreview: "curl -fsSL https://git-devops.opencsg.com/opensource/apps/-/raw/main/codex-app/install.sh | bash",
+    commandPreview: `curl -fsSL ${appScriptsBaseURL}/codex-app-install.sh | bash`,
     liveLogsReady: true,
     desktop: true,
     plannedSteps: [
@@ -415,7 +418,7 @@ export const aiAppsCatalog: AIAppCatalogEntry[] = [
       en: "The installer downloads the platform-specific desktop package directly from cdn-zcode.z.ai; no third-party mirror is used.",
       zh: "安装器会直接从 cdn-zcode.z.ai 下载当前平台对应的桌面安装包，不经过第三方镜像。",
     },
-    commandPreview: "curl -fsSL https://git-devops.opencsg.com/opensource/csghub-lite/-/raw/main/internal/apps/scripts/zcode-install.sh | bash",
+    commandPreview: `curl -fsSL ${appScriptsBaseURL}/zcode-install.sh | bash`,
     liveLogsReady: true,
     desktop: true,
     plannedSteps: [

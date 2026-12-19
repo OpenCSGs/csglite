@@ -163,23 +163,24 @@ jobs:
             dist/csghub-lite_*.zip
             dist/checksums.txt
 
-  sync-gitlab:
+  sync-scion:
     needs: publish
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
     environment:
-      name: gitlab-sync
-      url: https://git-devops.opencsg.com/opensource/csghub-lite/-/releases/${{ github.ref_name }}
+      name: scion-sync
+      url: https://scion.opencsg.com/OpenCSG-Community/csglite/releases/${{ github.ref_name }}
     concurrency:
-      group: gitlab-sync-${{ github.ref_name }}
+      group: scion-sync-${{ github.ref_name }}
       cancel-in-progress: false
     steps:
       - name: Checkout release tag
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Download release artifacts
         uses: actions/download-artifact@v4
@@ -187,46 +188,46 @@ jobs:
           name: release-dist
           path: dist
 
-      - name: Validate GitLab credentials
+      - name: Validate Scion credentials
         env:
-          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+          SCION_TOKEN: ${{ secrets.SCION_TOKEN }}
         run: |
-          if [ -z "${GITLAB_TOKEN}" ]; then
-            echo "::error::Configure GITLAB_TOKEN in the gitlab-sync environment."
+          if [ -z "${SCION_TOKEN}" ]; then
+            echo "::error::Configure SCION_TOKEN in the scion-sync environment."
             exit 1
           fi
 
-      - name: Push release tag to GitLab
+      - name: Push release tag to Scion
         env:
-          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+          SCION_TOKEN: ${{ secrets.SCION_TOKEN }}
         run: |
-          askpass="${RUNNER_TEMP}/gitlab-askpass.sh"
+          askpass="${RUNNER_TEMP}/scion-askpass.sh"
           cat > "${askpass}" <<'EOF'
           #!/bin/sh
           case "$1" in
-            *Username*) printf '%s\n' "oauth2" ;;
-            *Password*) printf '%s\n' "${GITLAB_TOKEN}" ;;
+            *Username*) printf '%s\n' "git" ;;
+            *Password*) printf '%s\n' "${SCION_TOKEN}" ;;
           esac
           EOF
           chmod 700 "${askpass}"
+          trap 'rm -f "${askpass}"' EXIT
           GIT_ASKPASS="${askpass}" GIT_TERMINAL_PROMPT=0 \
-            git push https://git-devops.opencsg.com/opensource/csghub-lite.git \
+            git push https://scion.opencsg.com/OpenCSG-Community/csglite.git \
             "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
-          rm -f "${askpass}"
 
       - name: Download GitHub release notes
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release view "${GITHUB_REF_NAME}" --json body --jq .body > release-notes.md
 
-      - name: Publish release assets to GitLab
+      - name: Publish release assets to Scion
         env:
-          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+          SCION_TOKEN: ${{ secrets.SCION_TOKEN }}
         run: |
           ./scripts/push.sh \
             --skip-github \
             --skip-build \
-            --skip-gitlab-git \
+            --skip-scion-git \
             --skip-converter-check \
             --tag "${GITHUB_REF_NAME}" \
             --notes-file release-notes.md

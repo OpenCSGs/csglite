@@ -1,9 +1,9 @@
 ---
-description: Read GitLab token from local secrets.env
+description: Read Scion and OSS credentials from local secrets.env
 alwaysApply: true
 ---
 
-# GitLab Token Source
+# Scion & Local Secret Source
 
 Canonical rule: `docs/agent-guidelines/network-and-secrets.md`.
 

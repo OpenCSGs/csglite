@@ -75,11 +75,11 @@ func TestLlamaInstallerCandidateCollectionCrossPlatform(t *testing.T) {
 
 	// ROCm keeps its series scan because the series is part of our asset name and
 	// no fixed-name candidate can cover it, but that scan must read only our own
-	// GitLab release metadata. Upstream builds its Linux ROCm assets on Ubuntu
+	// Scion mirror manifest. Upstream builds its Linux ROCm assets on Ubuntu
 	// 24.04 as well, so letting the scan see GitHub metadata would offer those
 	// binaries to 22.04 hosts.
-	if !strings.Contains(shell, `_llama_json="$(try_download_text "$_gl_url"`) {
-		t.Fatal("scripts/install.sh must feed the ROCm series scan from GitLab release metadata")
+	if !strings.Contains(shell, `_llama_json="$(try_download_text "$_scion_manifest_url"`) {
+		t.Fatal("scripts/install.sh must feed the ROCm series scan from the Scion mirror manifest")
 	}
 	if strings.Contains(shell, `_llama_json="$(region_download_text`) {
 		t.Fatal("scripts/install.sh must not feed llama.cpp release metadata from GitHub")
