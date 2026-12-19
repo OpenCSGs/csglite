@@ -23,9 +23,9 @@ import (
 const (
 	githubRepo      = "OpenCSGs/csglite"
 	githubAPIURL    = "https://api.github.com/repos"
-	gitlabHost      = "https://git-devops.opencsg.com"
-	gitlabAPIURL    = gitlabHost + "/api/v4/projects"
-	gitlabCSGHUBID  = "392"
+	scionHost       = "https://scion.opencsg.com"
+	scionRepo       = "OpenCSG-Community/csglite"
+	scionDLBaseURL  = scionHost + "/hub/v1/dl/" + scionRepo
 	binaryName      = "csghub-lite"
 	requestTimeout  = 30 * time.Second
 	downloadTimeout = 5 * time.Minute
@@ -49,13 +49,13 @@ const (
 
 // Result contains information about an available update
 type Result struct {
-	CurrentVersion  string    `json:"current_version"`
-	LatestVersion   string    `json:"latest_version"`
-	Available       bool      `json:"available"`
-	ReleaseNotes    string    `json:"release_notes"`
-	PublishedAt     time.Time `json:"published_at"`
-	DownloadURL     string    `json:"download_url"`
-	GitLabMirrorURL string    `json:"gitlab_mirror_url"`
+	CurrentVersion string    `json:"current_version"`
+	LatestVersion  string    `json:"latest_version"`
+	Available      bool      `json:"available"`
+	ReleaseNotes   string    `json:"release_notes"`
+	PublishedAt    time.Time `json:"published_at"`
+	DownloadURL    string    `json:"download_url"`
+	MirrorURL      string    `json:"mirror_url"`
 }
 
 // Progress represents download progress
@@ -79,17 +79,13 @@ type GitHubRelease struct {
 	} `json:"assets"`
 }
 
-// GitLabPackage represents a GitLab package
-type GitLabPackage struct {
-	Name    string `json:"name"`
-	Version string `json:"version"`
-}
-
 // Updater handles the upgrade process
 type Updater struct {
 	currentVersion string
 	region         Region
 	httpClient     *http.Client
+	githubAPIURL   string
+	scionDLBaseURL string
 }
 
 // NewUpdater creates a new Updater instance
@@ -100,6 +96,8 @@ func NewUpdater(currentVersion string) *Updater {
 		httpClient: &http.Client{
 			Timeout: requestTimeout,
 		},
+		githubAPIURL:   githubAPIURL,
+		scionDLBaseURL: scionDLBaseURL,
 	}
 }
 
@@ -168,9 +166,9 @@ func (u *Updater) CheckForUpdate(ctx context.Context) (*Result, error) {
 	var release *GitHubRelease
 	var err error
 
-	// Try GitLab first for CN region, GitHub first for INTL
+	// Try Scion first for CN region, GitHub first for INTL
 	if u.region == RegionCN {
-		latestVersion, err = u.getLatestVersionFromGitLab(ctx)
+		latestVersion, err = u.getLatestVersionFromScion(ctx)
 		if err != nil {
 			// Fallback to GitHub
 			release, err = u.getLatestReleaseFromGitHub(ctx)
@@ -182,8 +180,8 @@ func (u *Updater) CheckForUpdate(ctx context.Context) (*Result, error) {
 	} else {
 		release, err = u.getLatestReleaseFromGitHub(ctx)
 		if err != nil {
-			// Fallback to GitLab
-			latestVersion, err = u.getLatestVersionFromGitLab(ctx)
+			// Fallback to Scion
+			latestVersion, err = u.getLatestVersionFromScion(ctx)
 			if err != nil {
 				return nil, fmt.Errorf("failed to get latest version: %w", err)
 			}
@@ -216,7 +214,7 @@ func (u *Updater) CheckForUpdate(ctx context.Context) (*Result, error) {
 	archiveName := fmt.Sprintf("%s_%s_%s-%s.%s", binaryName, strings.TrimPrefix(latestVersion, "v"), osName, arch, ext)
 
 	result.DownloadURL = fmt.Sprintf("https://github.com/%s/releases/download/%s/%s", githubRepo, latestVersion, archiveName)
-	result.GitLabMirrorURL = fmt.Sprintf("%s/%s/packages/generic/%s/%s/%s", gitlabAPIURL, gitlabCSGHUBID, binaryName, strings.TrimPrefix(latestVersion, "v"), archiveName)
+	result.MirrorURL = fmt.Sprintf("%s/download/%s/%s", strings.TrimRight(u.scionDLBaseURL, "/"), latestVersion, archiveName)
 
 	return result, nil
 }
@@ -253,9 +251,9 @@ func (u *Updater) PerformUpgradeWithProgress(ctx context.Context, result *Result
 	// Determine which URL to try first based on region
 	var urls []string
 	if u.region == RegionCN {
-		urls = []string{result.GitLabMirrorURL, result.DownloadURL}
+		urls = []string{result.MirrorURL, result.DownloadURL}
 	} else {
-		urls = []string{result.DownloadURL, result.GitLabMirrorURL}
+		urls = []string{result.DownloadURL, result.MirrorURL}
 	}
 
 	// Download the archive
@@ -286,7 +284,7 @@ func (u *Updater) PerformUpgradeWithProgress(ctx context.Context, result *Result
 
 // getLatestReleaseFromGitHub fetches the latest release from GitHub
 func (u *Updater) getLatestReleaseFromGitHub(ctx context.Context) (*GitHubRelease, error) {
-	url := fmt.Sprintf("%s/%s/releases/latest", githubAPIURL, githubRepo)
+	url := fmt.Sprintf("%s/%s/releases/latest", strings.TrimRight(u.githubAPIURL, "/"), githubRepo)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -317,18 +315,13 @@ func (u *Updater) getLatestReleaseFromGitHub(ctx context.Context) (*GitHubReleas
 	return &release, nil
 }
 
-// getLatestVersionFromGitLab fetches the latest version from GitLab
-func (u *Updater) getLatestVersionFromGitLab(ctx context.Context) (string, error) {
-	url := fmt.Sprintf("%s/%s/packages?package_name=%s&per_page=1&sort=desc", gitlabAPIURL, gitlabCSGHUBID, binaryName)
+// getLatestVersionFromScion fetches the latest stable release tag from Scion.
+func (u *Updater) getLatestVersionFromScion(ctx context.Context) (string, error) {
+	url := fmt.Sprintf("%s/latest", strings.TrimRight(u.scionDLBaseURL, "/"))
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", err
-	}
-
-	// Add GitLab token if available
-	if token := os.Getenv("GITLAB_TOKEN"); token != "" {
-		req.Header.Set("PRIVATE-TOKEN", token)
 	}
 
 	resp, err := u.httpClient.Do(req)
@@ -338,19 +331,22 @@ func (u *Updater) getLatestVersionFromGitLab(ctx context.Context) (string, error
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("GitLab API returned status %d", resp.StatusCode)
+		return "", fmt.Errorf("Scion release endpoint returned status %d", resp.StatusCode)
 	}
 
-	var packages []GitLabPackage
-	if err := json.NewDecoder(resp.Body).Decode(&packages); err != nil {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 256))
+	if err != nil {
 		return "", err
 	}
 
-	if len(packages) == 0 {
-		return "", fmt.Errorf("no packages found")
+	tag := strings.TrimSpace(string(body))
+	if tag == "" || strings.ContainsAny(tag, " \t\r\n<>") {
+		return "", fmt.Errorf("invalid Scion release tag %q", tag)
 	}
-
-	return "v" + packages[0].Version, nil
+	if !strings.HasPrefix(tag, "v") {
+		tag = "v" + tag
+	}
+	return tag, nil
 }
 
 // normalizeVersion removes the 'v' prefix if present

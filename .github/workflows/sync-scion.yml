@@ -1,4 +1,4 @@
-name: Sync GitLab
+name: Sync Scion
 
 on:
   push:
@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: gitlab-sync-main
+  group: scion-sync-main
   cancel-in-progress: false
 
 jobs:
@@ -18,8 +18,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:
-      name: gitlab-sync
-      url: https://git-devops.opencsg.com/opensource/csghub-lite/-/tree/main
+      name: scion-sync
+      url: https://scion.opencsg.com/OpenCSG-Community/csglite
     steps:
       - name: Checkout main
         uses: actions/checkout@v4
@@ -27,29 +27,29 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Validate GitLab credentials
+      - name: Validate Scion credentials
         env:
-          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+          SCION_TOKEN: ${{ secrets.SCION_TOKEN }}
         run: |
-          if [ -z "${GITLAB_TOKEN}" ]; then
-            echo "::error::Configure GITLAB_TOKEN in the gitlab-sync environment."
+          if [ -z "${SCION_TOKEN}" ]; then
+            echo "::error::Configure SCION_TOKEN in the scion-sync environment."
             exit 1
           fi
 
-      - name: Push main to GitLab
+      - name: Push main to Scion
         env:
-          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+          SCION_TOKEN: ${{ secrets.SCION_TOKEN }}
         run: |
-          askpass="${RUNNER_TEMP}/gitlab-askpass.sh"
+          askpass="${RUNNER_TEMP}/scion-askpass.sh"
           cat > "${askpass}" <<'EOF'
           #!/bin/sh
           case "$1" in
-            *Username*) printf '%s\n' "oauth2" ;;
-            *Password*) printf '%s\n' "${GITLAB_TOKEN}" ;;
+            *Username*) printf '%s\n' "git" ;;
+            *Password*) printf '%s\n' "${SCION_TOKEN}" ;;
           esac
           EOF
           chmod 700 "${askpass}"
+          trap 'rm -f "${askpass}"' EXIT
           GIT_ASKPASS="${askpass}" GIT_TERMINAL_PROMPT=0 \
-            git push https://git-devops.opencsg.com/opensource/csghub-lite.git \
+            git push https://scion.opencsg.com/OpenCSG-Community/csglite.git \
             "${GITHUB_SHA}:refs/heads/main"
-          rm -f "${askpass}"

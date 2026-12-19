@@ -1,5 +1,5 @@
 ---
-description: Sync and upload llama.cpp Ubuntu CUDA tarballs to GitLab correctly
+description: Sync and upload llama.cpp Ubuntu CUDA/ROCm tarballs to Scion correctly
 alwaysApply: true
 ---
 

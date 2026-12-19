@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Rebuild the Ubuntu 22.04 ROCm x64 tarball and upload it to GitLab generic packages.
+# Rebuild the Ubuntu 22.04 ROCm x64 tarball and upload it to Scion (OpenCSG-Community/llama-cpp).
 #
 # Set LLAMA_BUILD_SKIP_UPLOAD=1 to build and verify without publishing.
 set -euo pipefail
@@ -74,3 +74,4 @@ if [ "${LLAMA_BUILD_SKIP_UPLOAD:-0}" = "1" ]; then
 fi
 
 llama_build_upload_tarball "${TAG}" "${OUT}/${TAR}"
+llama_build_update_manifest "${TAG}"

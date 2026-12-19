@@ -26,10 +26,10 @@ Copilot, and Aider.
   truth for the same setting.
 - csghub-lite must work on macOS, Linux, and Windows. Use platform-aware path,
   binary, library, process, and environment handling.
-- Do not commit or paste secrets. Load local GitLab and OSS credentials only
+- Do not commit or paste secrets. Load local Scion and OSS credentials only
   from `local/secrets.env`; automated releases use GitHub environment secrets.
 - Follow the repository network split: external sites such as GitHub need
-  `source ~/.myshrc`; internal GitLab access should be direct.
+  `source ~/.myshrc`; Scion (`scion.opencsg.com`) and Aliyun OSS access should be direct.
 - Use only `http://localhost:11435` for local preview. Do not keep extra
   frontend preview servers running.
 - If frontend files change, build `web`, sync `web/dist` into
@@ -37,7 +37,7 @@ Copilot, and Aider.
 - Store all runtime files, including temporary files and subprocess temp output,
   under the csghub-lite storage root, defaulting to `~/.csghub-lite`.
 - When asked to push or "commit and push", push `main` only to GitHub
-  (`origin`). GitHub Actions syncs GitLab `main` via the `gitlab-sync`
+  (`origin`). GitHub Actions syncs Scion `main` via the `scion-sync`
   environment.
 - When asked to release, push the next or requested `v*` tag only to GitHub and
   let `.github/workflows/release.yml` publish and synchronize both releases.

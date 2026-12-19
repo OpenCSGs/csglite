@@ -1,6 +1,6 @@
 # 打包与发布
 
-CSGLite 在 GitHub 推送 `v*` tag 后由 GitHub Actions 自动测试、打包并创建 GitHub Release，随后把 tag、发布说明和相同资产同步到 GitLab。本地 `make package` + `scripts/push.sh` 保留为手动补发流程。GoReleaser 仍用于本地 snapshot 验证和额外系统包构建，但不再负责 Homebrew tap 发布。
+CSGLite 在 GitHub 推送 `v*` tag 后由 GitHub Actions 自动测试、打包并创建 GitHub Release，随后把 tag、发布说明、相同资产以及 `install.sh` / `install.ps1` 同步到 Scion（`OpenCSG-Community/csglite`）。本地 `make package` + `scripts/push.sh` 保留为手动补发流程。GoReleaser 仍用于本地 snapshot 验证和额外系统包构建，但不再负责 Homebrew tap 发布。
 
 ## 支持的分发形式
 
@@ -54,14 +54,14 @@ git push origin v0.1.0
 
 说明：
 
-- `.github/workflows/release.yml` 会测试 tag 对应提交、执行 `make package`，再用 GitHub `release` environment 里的 Developer ID 证书给 macOS 二进制签名，校验 checksums，并上传 macOS、Linux、Windows 资产。GitHub 和 GitLab 收到的是同一份已签名压缩包。
+- `.github/workflows/release.yml` 会测试 tag 对应提交、执行 `make package`，再用 GitHub `release` environment 里的 Developer ID 证书给 macOS 二进制签名，校验 checksums，并上传 macOS、Linux、Windows 资产。GitHub 和 Scion 收到的是同一份已签名压缩包。
 - Workflow 会根据上一个 tag 之后的非 merge commit 生成初始 bullet；发布后应检查并按用户可见变更整理。
-- 推送到 GitHub `main` 后，`.github/workflows/sync-gitlab.yml` 会用 `gitlab-sync` environment 同步 GitLab `main`。
-- `sync-gitlab` job 使用 GitHub Actions 的 `gitlab-sync` environment 及其 `GITLAB_TOKEN` secret，自动同步 tag、Release 和资产。
-- 手动补发 GitLab 时，从 tag 的干净工作树执行 `make package`，再运行 `./scripts/push.sh --skip-github --skip-build --tag v0.1.0 --notes-file /tmp/csghub-lite-v0.1.0-notes.md`。
-- `scripts/push.sh` 会将本地 `dist/` 下的发布包上传到 GitHub Release 和 GitLab Generic Package/Release。
+- 推送到 GitHub `main` 后，`.github/workflows/sync-scion.yml` 会用 `scion-sync` environment 同步 Scion `main`。
+- `sync-scion` job 使用 GitHub Actions 的 `scion-sync` environment 及其 `SCION_TOKEN` secret，自动同步 tag、Release、资产和 `install.sh` / `install.ps1`。
+- 手动补发 Scion 时，从 tag 的干净工作树执行 `make package`，再运行 `./scripts/push.sh --skip-github --skip-build --tag v0.1.0 --notes-file /tmp/csghub-lite-v0.1.0-notes.md`。
+- `scripts/push.sh` 会将本地 `dist/` 下的发布包上传到 GitHub Release 和 Scion Release（同时上传 `install.sh` / `install.ps1`）。
 - 新建 release 必须传入 `--notes-file`，且文件需要包含明确的用户可见变更 bullet，不能只写 `Full Changelog`。
-- GitLab 上传会自动从 `local/secrets.env` 读取 `GITLAB_TOKEN`（如果环境变量未设置）。
+- Scion 上传会自动从 `local/secrets.env` 读取 `SCION_TOKEN`（如果环境变量未设置）。
 - 如果你希望仓库中的 `Formula/csghub-lite.rb` 始终指向“最新正式版”，请在发布完成后提交该文件的更新。
 
 macOS 命令行包必须带 Developer ID 签名。未签名的二进制在 macOS 上访问局域网会被系统拒绝。证书放在 GitHub 仓库 `OpenCSGs/csglite` 的 Environment `release` 里，不进仓库。值与 `OpenCSGs/csglite-client` 的 `release` environment 相同。
@@ -80,7 +80,7 @@ Environment variables：
 | `APPLE_SIGNING_IDENTITY` | `Developer ID Application: Beijing OpenCSG Technology Co., Ltd. (3S93B6Z434)` |
 | `APPLE_TEAM_ID` | `3S93B6Z434` |
 
-`sign-macos` job 在 macOS runner 上对 `darwin-arm64` 和 `darwin-amd64` 压缩包内的 `csghub-lite` 执行 `codesign`（hardened runtime、timestamp），然后才创建 GitHub Release 并同步到 GitLab。不要给这个 Environment 加 required reviewers，否则 tag 发布会停在等待审批。
+`sign-macos` job 在 macOS runner 上对 `darwin-arm64` 和 `darwin-amd64` 压缩包内的 `csghub-lite` 执行 `codesign`（hardened runtime、timestamp），然后才创建 GitHub Release 并同步到 Scion。不要给这个 Environment 加 required reviewers，否则 tag 发布会停在等待审批。
 
 ## AI App OSS 镜像
 
@@ -146,14 +146,13 @@ CSGLite 内置的 AI 应用安装脚本默认读取 StarHub OSS 上的版本化�
 - `CSGHUB_LITE_OPEN_CODE_DIST_BASE_URL`
 - `CSGHUB_LITE_CODEX_DIST_BASE_URL`
 
-## GitLab 补发
+## Scion 补发
 
-如果某个版本已经发到了 GitHub，但 GitLab 资产缺失，可以先把 release 文件拉回本地再补发：
+如果某个版本已经发到了 GitHub，但 Scion 资产缺失，可以先把 release 文件拉回本地再补发：
 
 ```bash
-gh release download v0.5.10 --repo OpenCSGs/csglite -D dist/
-./scripts/rename-dist-for-gitlab.sh 0.5.10
-./scripts/push.sh --skip-github --skip-build --skip-gitlab-git --tag v0.5.10
+gh release download v1.0.15 --repo OpenCSGs/csglite -D dist/
+./scripts/push.sh --skip-github --skip-build --skip-scion-git --tag v1.0.15 --notes-file /tmp/notes.md
 ```
 
 ## 安装脚本
@@ -164,7 +163,7 @@ gh release download v0.5.10 --repo OpenCSGs/csglite -D dist/
 curl -fsSL https://hub.opencsg.com/csghub-lite/install.sh | sh
 ```
 
-`scripts/install.sh` 会自动检测 OS 和 CPU 架构，优先从 GitHub/GitLab release 资产下载最新版本，并在需要时安装或升级 `llama-server`。
+`scripts/install.sh` 会自动检测 OS 和 CPU 架构，优先从 Scion（CN）/ GitHub（INTL）下载最新稳定版 `csghub-lite`，并在需要时从 Scion（`OpenCSG-Community/llama-cpp`）/ GitHub 安装或升级 `llama-server`。
 
 macOS 上，安装脚本会优先选择当前 `PATH` 中可写的目录（例如 `/opt/homebrew/bin`）；如果没有合适的目录，则回退到 `~/bin`，并自动写入 shell 配置，尽量避免 `sudo`。
 
@@ -196,4 +195,4 @@ brew install opencsgs/csglite/csghub-lite
 - `.goreleaser.yml` 继续定义 archive、checksum、nfpm 和 GitHub release 相关配置
 - `make release-snapshot` 可在本地验证 GoReleaser 输出
 - `.github/workflows/release.yml` 是正式 GitHub 发布入口；推送 `v*` tag 后自动执行 `make package`、签名 macOS 二进制并创建 Release
-- `sync-gitlab` job 在 GitHub Release 成功后自动调用 `scripts/push.sh` 同步 GitLab
+- `sync-scion` job 在 GitHub Release 成功后自动调用 `scripts/push.sh` 同步 Scion

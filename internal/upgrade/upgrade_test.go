@@ -2,9 +2,14 @@
 package upgrade
 
 import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -194,5 +199,99 @@ func TestMkdirTempFailsWithoutFix(t *testing.T) {
 	} else {
 		// Expected: error because TMPDIR path doesn't exist
 		t.Logf("os.MkdirTemp failed as expected without fix: %v", err)
+	}
+}
+
+func TestCheckForUpdatePrefersScionInCNRegion(t *testing.T) {
+	t.Setenv("SCION_TOKEN", "should-not-be-sent-to-public-dl")
+	scionSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/latest" {
+			http.NotFound(w, r)
+			return
+		}
+		if auth := r.Header.Get("Authorization"); auth != "" {
+			t.Errorf("unexpected Authorization header on public Scion dl endpoint: %q", auth)
+		}
+		_, _ = fmt.Fprintln(w, "v1.0.16")
+	}))
+	defer scionSrv.Close()
+
+	githubCalls := 0
+	githubSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		githubCalls++
+		http.Error(w, "should not be called when Scion succeeds", http.StatusInternalServerError)
+	}))
+	defer githubSrv.Close()
+
+	u := NewUpdater("v1.0.15").WithRegion(RegionCN)
+	u.scionDLBaseURL = scionSrv.URL
+	u.githubAPIURL = githubSrv.URL
+
+	res, err := u.CheckForUpdate(context.Background())
+	if err != nil {
+		t.Fatalf("CheckForUpdate returned error: %v", err)
+	}
+	if githubCalls != 0 {
+		t.Fatalf("expected 0 GitHub calls when Scion succeeds, got %d", githubCalls)
+	}
+	if !res.Available || res.LatestVersion != "v1.0.16" {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	wantPrefix := scionSrv.URL + "/download/v1.0.16/csghub-lite_1.0.16_"
+	if !strings.HasPrefix(res.MirrorURL, wantPrefix) {
+		t.Fatalf("MirrorURL = %q, want prefix %q", res.MirrorURL, wantPrefix)
+	}
+}
+
+func TestCheckForUpdateFallsBackBetweenScionAndGitHub(t *testing.T) {
+	scionSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "unavailable", http.StatusBadGateway)
+	}))
+	defer scionSrv.Close()
+
+	githubSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"tag_name":"v1.0.16","body":"- Fixed issue"}`)
+	}))
+	defer githubSrv.Close()
+
+	u := NewUpdater("v1.0.15").WithRegion(RegionCN)
+	u.scionDLBaseURL = scionSrv.URL
+	u.githubAPIURL = githubSrv.URL
+
+	res, err := u.CheckForUpdate(context.Background())
+	if err != nil {
+		t.Fatalf("expected fallback to GitHub to succeed, got error: %v", err)
+	}
+	if res.LatestVersion != "v1.0.16" || !res.Available {
+		t.Fatalf("unexpected fallback result: %+v", res)
+	}
+}
+
+func TestCheckForUpdateFallsBackFromGitHubToScionInINTLRegion(t *testing.T) {
+	githubSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "rate limited", http.StatusForbidden)
+	}))
+	defer githubSrv.Close()
+
+	scionSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/latest" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = fmt.Fprintln(w, "1.0.16")
+	}))
+	defer scionSrv.Close()
+
+	u := NewUpdater("v1.0.15").WithRegion(RegionINTL)
+	u.scionDLBaseURL = scionSrv.URL
+	u.githubAPIURL = githubSrv.URL
+
+	res, err := u.CheckForUpdate(context.Background())
+	if err != nil {
+		t.Fatalf("expected fallback to Scion to succeed, got error: %v", err)
+	}
+	if res.LatestVersion != "v1.0.16" || !res.Available {
+		t.Fatalf("unexpected fallback result: %+v", res)
 	}
 }

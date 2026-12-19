@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Rebuild Ubuntu 22.04 CUDA x64 tarball and upload to GitLab generic packages.
+# Rebuild Ubuntu 22.04 CUDA x64 tarball and upload to Scion (OpenCSG-Community/llama-cpp).
 #
 # Set LLAMA_BUILD_SKIP_UPLOAD=1 to build and verify without publishing.
 set -euo pipefail
@@ -44,3 +44,4 @@ if [ "${LLAMA_BUILD_SKIP_UPLOAD:-0}" = "1" ]; then
 fi
 
 llama_build_upload_tarball "${TAG}" "${OUT}/${TAR}"
+llama_build_update_manifest "${TAG}"

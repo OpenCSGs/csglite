@@ -87,8 +87,8 @@ def install_release(home, bundled, requested, target):
             env.pop("CSGHUB_LITE_VERSION", None)  # Empty means latest to install.sh.
         else:
             env["CSGHUB_LITE_VERSION"] = "v" + requested
-        bypass = env.get("no_proxy", env.get("NO_PROXY", ""))
-        env["no_proxy"] = env["NO_PROXY"] = bypass + ",git-devops.opencsg.com"
+        bypass = env.get("no_proxy", env.get("NO_PROXY", "")).strip(",")
+        env["no_proxy"] = env["NO_PROXY"] = ",".join(filter(None, [bypass, "scion.opencsg.com"]))
         installer = staging / "install.sh"
         print("CSGLite: running official installer for %s (llama.cpp disabled)" % requested, flush=True)
         run_installer_command(["curl", "-fsSL", "--connect-timeout", "10", "--max-time", "30",

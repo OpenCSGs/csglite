@@ -13,10 +13,11 @@ $LlamaCppRepo = "ggml-org/llama.cpp"
 $LlamaCppDefaultTag = if ($env:CSGHUB_LITE_LLAMA_CPP_TAG) { $env:CSGHUB_LITE_LLAMA_CPP_TAG } else { "b11541" }
 
 $GitHubApi = "https://api.github.com/repos"
-$GitLabHost = "https://git-devops.opencsg.com"
-$GitLabApi = "$GitLabHost/api/v4/projects"
-$GitLabCsghubId = "392"
-$GitLabLlamaId = "393"
+$ScionHost = if ($env:CSGHUB_LITE_SCION_HOST) { $env:CSGHUB_LITE_SCION_HOST.TrimEnd('/') } else { "https://scion.opencsg.com" }
+$ScionRepo = if ($env:CSGHUB_LITE_SCION_REPO) { $env:CSGHUB_LITE_SCION_REPO.Trim('/') } else { "OpenCSG-Community/csglite" }
+$ScionDlBase = "$ScionHost/hub/v1/dl/$ScionRepo"
+$LlamaScionRepo = if ($env:CSGHUB_LITE_LLAMA_SCION_REPO) { $env:CSGHUB_LITE_LLAMA_SCION_REPO.Trim('/') } else { "OpenCSG-Community/llama-cpp" }
+$LlamaMirrorBaseUrl = if ($env:CSGHUB_LITE_LLAMA_SCION_BASE_URL) { $env:CSGHUB_LITE_LLAMA_SCION_BASE_URL.TrimEnd('/') } else { "$ScionHost/hub/v1/dl/$LlamaScionRepo/download" }
 
 function Info([string]$msg) { Write-Host "[INFO] $msg" -ForegroundColor Green }
 function Warn([string]$msg) { Write-Host "[WARN] $msg" -ForegroundColor Yellow }
@@ -65,20 +66,20 @@ function Try-DownloadText {
 }
 
 function Region-Download {
-    param([string]$OutFile, [string]$GitHubUrl, [string]$GitLabUrl)
+    param([string]$OutFile, [string]$GitHubUrl, [string]$MirrorUrl)
     if ($script:Region -eq "CN") {
-        return Try-Download -OutFile $OutFile -Urls @($GitLabUrl, $GitHubUrl)
+        return Try-Download -OutFile $OutFile -Urls @($MirrorUrl, $GitHubUrl)
     } else {
-        return Try-Download -OutFile $OutFile -Urls @($GitHubUrl, $GitLabUrl)
+        return Try-Download -OutFile $OutFile -Urls @($GitHubUrl, $MirrorUrl)
     }
 }
 
 function Region-DownloadText {
-    param([string]$GitHubUrl, [string]$GitLabUrl)
+    param([string]$GitHubUrl, [string]$MirrorUrl)
     if ($script:Region -eq "CN") {
-        return Try-DownloadText -Urls @($GitLabUrl, $GitHubUrl)
+        return Try-DownloadText -Urls @($MirrorUrl, $GitHubUrl)
     } else {
-        return Try-DownloadText -Urls @($GitHubUrl, $GitLabUrl)
+        return Try-DownloadText -Urls @($GitHubUrl, $MirrorUrl)
     }
 }
 
@@ -92,10 +93,16 @@ function Get-ReleaseAssetNames {
         return @()
     }
 
-    try {
-        $serialized = $Release | ConvertTo-Json -Depth 10 -Compress
-    } catch {
-        $serialized = [string]$Release
+    if ($Release -is [byte[]]) {
+        $serialized = [System.Text.Encoding]::UTF8.GetString($Release)
+    } elseif ($Release -is [string]) {
+        $serialized = $Release
+    } else {
+        try {
+            $serialized = $Release | ConvertTo-Json -Depth 10 -Compress
+        } catch {
+            $serialized = [string]$Release
+        }
     }
 
     $regex = [regex]$Pattern
@@ -111,12 +118,39 @@ function Get-ReleaseAssetNames {
     return $assets
 }
 
-function Get-LatestVersion {
-    $ghUrl = "$GitHubApi/$Repo/releases/latest"
-    $glUrl = "$GitLabApi/$GitLabCsghubId/releases/permalink/latest"
-    $release = Region-DownloadText -GitHubUrl $ghUrl -GitLabUrl $glUrl
-    if ($release -and $release.tag_name) { return $release.tag_name }
+function Get-LatestVersionFromScion {
+    try {
+        $raw = (Invoke-WebRequest -Uri "$ScionDlBase/latest" -UseBasicParsing -TimeoutSec 30).Content
+        if ($raw -is [byte[]]) {
+            $raw = [System.Text.Encoding]::UTF8.GetString($raw)
+        }
+        $tag = ([string]$raw -split "`r?`n")[0].Trim()
+        if ($tag -match '^v?\d+\.\d+\.\d+') {
+            if ($tag.StartsWith("v")) { return $tag }
+            return "v$tag"
+        }
+    } catch {}
     return $null
+}
+
+function Get-LatestVersionFromGitHub {
+    try {
+        $release = Invoke-RestMethod -Uri "$GitHubApi/$Repo/releases/latest" -UseBasicParsing -TimeoutSec 30
+        if ($release -and $release.tag_name) { return $release.tag_name }
+    } catch {}
+    return $null
+}
+
+function Get-LatestVersion {
+    if ($script:Region -eq "CN") {
+        $v = Get-LatestVersionFromScion
+        if ($v) { return $v }
+        return Get-LatestVersionFromGitHub
+    } else {
+        $v = Get-LatestVersionFromGitHub
+        if ($v) { return $v }
+        return Get-LatestVersionFromScion
+    }
 }
 
 function Ensure-PathContains([string]$dir) {
@@ -165,20 +199,21 @@ function Install-CsghubLite {
         default { Fail "Unsupported architecture: $arch" }
     }
 
-    $version = if ($env:CSGHUB_LITE_VERSION) { $env:CSGHUB_LITE_VERSION } else { Get-LatestVersion }
+    $version = if ($env:CSGHUB_LITE_VERSION) { $env:CSGHUB_LITE_VERSION.Trim() } else { Get-LatestVersion }
     if (-not $version) { Fail "Could not determine latest version. Set CSGHUB_LITE_VERSION manually." }
+    if (-not $version.StartsWith("v")) { $version = "v$version" }
     Info "Version: $version"
 
     $versionNum = $version.TrimStart('v')
     $archiveName = "csghub-lite_${versionNum}_windows-${archToken}.zip"
     $githubUrl = "https://github.com/$Repo/releases/download/$version/$archiveName"
-    $gitlabUrl = "$GitLabApi/$GitLabCsghubId/packages/generic/csghub-lite/${versionNum}/${archiveName}"
+    $mirrorUrl = "$ScionDlBase/download/$version/$archiveName"
 
     $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ("csghub-lite-install-" + [Guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
     $zipPath = Join-Path $tmpDir $archiveName
 
-    if (-not (Region-Download -OutFile $zipPath -GitHubUrl $githubUrl -GitLabUrl $gitlabUrl)) {
+    if (-not (Region-Download -OutFile $zipPath -GitHubUrl $githubUrl -MirrorUrl $mirrorUrl)) {
         Fail "Failed to download csghub-lite."
     }
 
@@ -217,8 +252,8 @@ function Install-LlamaServer {
 
     $llamaTag = $LlamaCppDefaultTag
     $ghUrl = "$GitHubApi/$LlamaCppRepo/releases/tags/$llamaTag"
-    $glUrl = "$GitLabApi/$GitLabLlamaId/releases/$llamaTag"
-    $release = Region-DownloadText -GitHubUrl $ghUrl -GitLabUrl $glUrl
+    $scionManifestUrl = "$LlamaMirrorBaseUrl/$llamaTag/assets.txt"
+    $release = Region-DownloadText -GitHubUrl $ghUrl -MirrorUrl $scionManifestUrl
     if (-not $release) {
         Warn "Failed to query llama.cpp release metadata for $llamaTag. Continuing with the pinned tag."
     }
@@ -322,9 +357,9 @@ function Install-LlamaServer {
     foreach ($c in $candidates) {
         $tryAsset = $c.Asset
         $githubDl = "https://github.com/$LlamaCppRepo/releases/download/$llamaTag/$tryAsset"
-        $gitlabDl = "$GitLabApi/$GitLabLlamaId/packages/generic/llama-cpp/$llamaTag/$tryAsset"
+        $mirrorDl = "$LlamaMirrorBaseUrl/$llamaTag/$tryAsset"
         $zipPath = Join-Path $tmpDir $tryAsset
-        if (Region-Download -OutFile $zipPath -GitHubUrl $githubDl -GitLabUrl $gitlabDl) {
+        if (Region-Download -OutFile $zipPath -GitHubUrl $githubDl -MirrorUrl $mirrorDl) {
             $assetName = $tryAsset
             $cudartName = $c.Cudart
             $downloaded = $true
@@ -340,9 +375,9 @@ function Install-LlamaServer {
 
     if ($cudartName) {
         $cudartGh = "https://github.com/$LlamaCppRepo/releases/download/$llamaTag/$cudartName"
-        $cudartGl = "$GitLabApi/$GitLabLlamaId/packages/generic/llama-cpp/$llamaTag/$cudartName"
+        $cudartMirror = "$LlamaMirrorBaseUrl/$llamaTag/$cudartName"
         $cudartZip = Join-Path $tmpDir $cudartName
-        if (Region-Download -OutFile $cudartZip -GitHubUrl $cudartGh -GitLabUrl $cudartGl) {
+        if (Region-Download -OutFile $cudartZip -GitHubUrl $cudartGh -MirrorUrl $cudartMirror) {
             Expand-Archive -Path $cudartZip -DestinationPath $tmpDir -Force
         } else {
             Warn "Failed to download CUDA runtime. GPU acceleration may not work."

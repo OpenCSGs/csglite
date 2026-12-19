@@ -2,7 +2,7 @@
 
 Scripts to build `llama-<tag>-bin-ubuntu-cuda-{x64,arm64}.tar.gz` and
 `llama-<tag>-bin-ubuntu-rocm-<series>-x64.tar.gz` on **Ubuntu 22.04** inside
-Docker and upload to GitLab generic packages.
+Docker and upload to the Scion release on `OpenCSG-Community/llama-cpp`.
 
 Canonical rules: [`docs/agent-guidelines/llama-cpp.md`](../../docs/agent-guidelines/llama-cpp.md).
 
@@ -11,8 +11,8 @@ Canonical rules: [`docs/agent-guidelines/llama-cpp.md`](../../docs/agent-guideli
 | Artifact | Source |
 |----------|--------|
 | Converter, CPU/macOS/Windows assets upstream publishes | **Official** `ggml-org/llama.cpp` GitHub releases → mirror with `mirror-official-assets.sh` |
-| **Ubuntu Linux CUDA** (`*-ubuntu-cuda-x64.tar.gz`, `*-ubuntu-cuda-arm64.tar.gz`) | **This directory** — Docker build on 22.04, then upload to GitLab |
-| **Ubuntu Linux ROCm** (`*-ubuntu-rocm-<series>-x64.tar.gz`) | **This directory** — Docker build on 22.04, then upload to GitLab |
+| **Ubuntu Linux CUDA** (`*-ubuntu-cuda-x64.tar.gz`, `*-ubuntu-cuda-arm64.tar.gz`) | **This directory** — Docker build on 22.04, then upload to Scion |
+| **Ubuntu Linux ROCm** (`*-ubuntu-rocm-<series>-x64.tar.gz`) | **This directory** — Docker build on 22.04, then upload to Scion |
 
 Do **not** sync Ubuntu CUDA binaries from `hybridgroup/llama-cpp-builder`; use it
 only to compare tar layout if needed.
@@ -38,7 +38,7 @@ runtime image (currently 7.2), not whatever series upstream happens to ship.
   considerably more: the `rocm/dev-ubuntu-22.04` image alone is ~7.3GB, and
   `libggml-hip.so` carries device code for every requested `gfx` target (~590MB
   for the default ten), so budget ~60GB for its tree.
-- `local/secrets.env` with `GITLAB_TOKEN` for uploads (`unset` proxy before GitLab).
+- `local/secrets.env` with `SCION_TOKEN` for uploads (`unset` proxy before Scion).
 - GitHub clone: `source ~/.myshrc` if you need a proxy for `git clone`.
 
 **Do not** run `docker system prune -a` or delete `Docker.raw` to save space unless
@@ -65,13 +65,15 @@ make llama-rocm-rebuild-x64
 LLAMA_BUILD_SKIP_UPLOAD=1 ./scripts/llama-build/rebuild-upload-x64.sh b11541
 ```
 
-Mirror the official release assets (everything upstream publishes except the
-Linux CUDA/ROCm/cudart names this directory builds or omits). Check the list
-first, then upload:
+Mirror the supported official release assets (Scion caps each release at 20
+assets, so `mirror-official-assets.sh` allowlists only the macOS, Ubuntu
+CPU/Vulkan, and Windows packages that `csghub-lite` / `csglite-client` support,
+leaving room for the 3 local Ubuntu 22.04 GPU builds plus `assets.txt`). Check
+the list first, then upload:
 
 ```sh
 ./scripts/llama-build/mirror-official-assets.sh b11541 --dry-run
-LLAMA_MIRROR_EXPECTED=29 ./scripts/llama-build/mirror-official-assets.sh b11541
+LLAMA_MIRROR_EXPECTED=15 ./scripts/llama-build/mirror-official-assets.sh b11541
 
 # Download and verify without publishing
 LLAMA_BUILD_SKIP_UPLOAD=1 ./scripts/llama-build/mirror-official-assets.sh b11541
@@ -82,12 +84,12 @@ GitHub throttles long direct transfers, so export `https_proxy` (or
 
 Artifacts: `scripts/llama-build/work/out/*.tar.gz` (gitignored).
 
-Compare with GitLab before/after upload:
+Compare with the Scion mirror before/after upload:
 
 ```sh
-./scripts/llama-build/compare-with-gitlab.sh x64 b11541
-./scripts/llama-build/compare-with-gitlab.sh arm64 b11541
-./scripts/llama-build/compare-with-gitlab.sh rocm-x64 b11541
+./scripts/llama-build/compare-with-scion.sh x64 b11541
+./scripts/llama-build/compare-with-scion.sh arm64 b11541
+./scripts/llama-build/compare-with-scion.sh rocm-x64 b11541
 ```
 
 ## Pinned Docker images
@@ -117,9 +119,9 @@ filename that `scripts/install.sh` looks for.
 directory, and `ggml_backend_load_all` searches the executable's own directory,
 so backend `.so` files still load after the flattening.
 
-Upload URL pattern:
+Download URL pattern:
 
-`https://git-devops.opencsg.com/api/v4/projects/393/packages/generic/llama-cpp/<tag>/<filename>`
+`https://scion.opencsg.com/hub/v1/dl/OpenCSG-Community/llama-cpp/download/<tag>/<filename>`
 
 ## Build knobs
 
@@ -173,9 +175,9 @@ Read the target off the host with `rocminfo | grep gfx`.
 
 | File | Role |
 |------|------|
-| `common.sh` | Docker/GitLab helpers |
+| `common.sh` | Docker/Scion helpers |
 | `build-ubuntu22-cuda-*.sh` | In-container CUDA compile + pack |
 | `build-ubuntu22-rocm-x64.sh` | In-container ROCm compile + pack |
 | `rebuild-upload-*.sh` | Host driver: clone, docker run, verify, upload |
-| `mirror-official-assets.sh` | Mirror upstream release assets to GitLab, skipping Linux CUDA/ROCm/cudart |
-| `compare-with-gitlab.sh` | Diff layout + runtime vs remote package |
+| `mirror-official-assets.sh` | Mirror supported upstream release assets to Scion (keeping release <= 20 assets) |
+| `compare-with-scion.sh` | Diff layout + runtime vs remote package |

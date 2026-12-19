@@ -30,8 +30,7 @@ import (
 const (
 	progressModePercent        = "percent"
 	progressModeIndeterminate  = "indeterminate"
-	mirrorBaseURL              = "https://git-devops.opencsg.com/opensource/apps/-/raw/main"
-	repoRawBaseURL             = "https://git-devops.opencsg.com/opensource/csghub-lite/-/raw/main"
+	appScriptsBaseURL          = "https://scion.opencsg.com/hub/v1/dl/OpenCSG-Community/apps/download/v1"
 	installTimeout             = 20 * time.Minute
 	latestVersionCacheTTL      = 10 * time.Minute
 	latestVersionTimeout       = 3 * time.Second
@@ -236,13 +235,13 @@ func appSpecs() []appSpec {
 				envVar:  "CSGHUB_LITE_CLAUDE_DIST_BASE_URL",
 			},
 			unix: &scriptSource{
-				mirrorURL:    repoRawBaseURL + "/internal/apps/scripts/claude-code-install.sh",
+				mirrorURL:    appScriptsBaseURL + "/claude-code-install.sh",
 				embeddedPath: "scripts/claude-code-install.sh",
 				args:         []string{"latest"},
 				requiresPTY:  true,
 			},
 			windows: &scriptSource{
-				mirrorURL:    repoRawBaseURL + "/internal/apps/scripts/claude-code-install.ps1",
+				mirrorURL:    appScriptsBaseURL + "/claude-code-install.ps1",
 				embeddedPath: "scripts/claude-code-install.ps1",
 				args:         []string{"-Target", "latest"},
 				requiresPTY:  true,
@@ -266,11 +265,11 @@ func appSpecs() []appSpec {
 				envVar:  "CSGHUB_LITE_OPEN_CODE_DIST_BASE_URL",
 			},
 			unix: &scriptSource{
-				mirrorURL:    mirrorBaseURL + "/open-code/install.sh",
+				mirrorURL:    appScriptsBaseURL + "/open-code-install.sh",
 				embeddedPath: "scripts/open-code-install.sh",
 			},
 			windows: &scriptSource{
-				mirrorURL:    mirrorBaseURL + "/open-code/install.ps1",
+				mirrorURL:    appScriptsBaseURL + "/open-code-install.ps1",
 				embeddedPath: "scripts/open-code-install.ps1",
 			},
 			uninstallUnix: &scriptSource{
@@ -292,11 +291,11 @@ func appSpecs() []appSpec {
 				envVar:  "CSGHUB_LITE_OPEN_CODE_REVIEW_DIST_BASE_URL",
 			},
 			unix: &scriptSource{
-				mirrorURL:    mirrorBaseURL + "/open-code-review/install.sh",
+				mirrorURL:    appScriptsBaseURL + "/open-code-review-install.sh",
 				embeddedPath: "scripts/open-code-review-install.sh",
 			},
 			windows: &scriptSource{
-				mirrorURL:    mirrorBaseURL + "/open-code-review/install.ps1",
+				mirrorURL:    appScriptsBaseURL + "/open-code-review-install.ps1",
 				embeddedPath: "scripts/open-code-review-install.ps1",
 			},
 			uninstallUnix: &scriptSource{
@@ -314,11 +313,11 @@ func appSpecs() []appSpec {
 			supported:    true,
 			versionArgs:  []string{"--version"},
 			unix: &scriptSource{
-				mirrorURL:    mirrorBaseURL + "/openclaw/install.sh",
+				mirrorURL:    appScriptsBaseURL + "/openclaw-install.sh",
 				embeddedPath: "scripts/openclaw-install.sh",
 			},
 			windows: &scriptSource{
-				mirrorURL:    mirrorBaseURL + "/openclaw/install.ps1",
+				mirrorURL:    appScriptsBaseURL + "/openclaw-install.ps1",
 				embeddedPath: "scripts/openclaw-install.ps1",
 			},
 			uninstallUnix: &scriptSource{
@@ -390,11 +389,11 @@ func appSpecs() []appSpec {
 				envVar:  "CSGHUB_LITE_CODEX_DIST_BASE_URL",
 			},
 			unix: &scriptSource{
-				mirrorURL:    mirrorBaseURL + "/codex/install.sh",
+				mirrorURL:    appScriptsBaseURL + "/codex-install.sh",
 				embeddedPath: "scripts/codex-install.sh",
 			},
 			windows: &scriptSource{
-				mirrorURL:    mirrorBaseURL + "/codex/install.ps1",
+				mirrorURL:    appScriptsBaseURL + "/codex-install.ps1",
 				embeddedPath: "scripts/codex-install.ps1",
 			},
 			uninstallUnix: &scriptSource{
@@ -416,11 +415,11 @@ func appSpecs() []appSpec {
 				envVar:  "CSGHUB_LITE_CODEX_APP_DIST_BASE_URL",
 			},
 			unix: &scriptSource{
-				mirrorURL:    mirrorBaseURL + "/codex-app/install.sh",
+				mirrorURL:    appScriptsBaseURL + "/codex-app-install.sh",
 				embeddedPath: "scripts/codex-app-install.sh",
 			},
 			windows: &scriptSource{
-				mirrorURL:    mirrorBaseURL + "/codex-app/install.ps1",
+				mirrorURL:    appScriptsBaseURL + "/codex-app-install.ps1",
 				embeddedPath: "scripts/codex-app-install.ps1",
 			},
 			uninstallUnix: &scriptSource{

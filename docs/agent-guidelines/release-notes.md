@@ -28,10 +28,11 @@
   archives with `make package`, Developer ID-signs the macOS binaries
   with the certificate in the GitHub `release` environment, verifies
   `dist/checksums.txt`, and creates the GitHub release.
-- After GitHub publication, the `sync-gitlab` job uses the `gitlab-sync`
-  environment to push the tag and publish the same archives and notes to the
-  GitLab release. Daily `main` commits sync separately through
-  `.github/workflows/sync-gitlab.yml`.
+- After GitHub publication, the `sync-scion` job uses the `scion-sync`
+  environment to push the tag and publish the same archives, `install.sh`,
+  `install.ps1`, prerelease flag, and notes to the Scion release on
+  `OpenCSG-Community/csglite`. Daily `main` commits sync separately through
+  `.github/workflows/sync-scion.yml`.
 - The workflow generates initial bullet notes from non-merge commits since the
   previous tag. Review them after publication and replace broad commit lists
   with 1-3 concrete user-facing bullets when needed.
@@ -44,17 +45,17 @@
      `origin/main`. Do not include or commit unrelated local changes.
   3. Create the tag locally and push that tag only to `origin` (GitHub).
      The workflow is responsible for creating both releases and syncing the tag
-     to GitLab.
-  4. Monitor the `Release` workflow through the `sync-gitlab` job, then verify
-     that GitHub and GitLab each contain the expected release assets.
+     to Scion.
+  4. Monitor the `Release` workflow through the `sync-scion` job, then verify
+     that GitHub and Scion each contain the expected release assets.
 - Do not manually build archives, create a GitHub Release, upload assets, or
-  push the release tag to GitLab during the normal flow.
+  push the release tag to Scion during the normal flow.
 - For a manual fallback, build packages from the target tag in a clean checkout
   or temporary worktree with `make package`, Developer ID-sign the macOS
   archives with `scripts/sign-darwin-archives.sh`, then use `gh release create`,
   `gh release upload`, or `scripts/push.sh --skip-build` only when the automated
   workflow cannot be repaired or rerun.
 - Follow repository network rules during release work:
-  - GitLab and other internal services: direct connection, no proxy.
+  - Scion and Aliyun OSS: direct connection, no proxy.
   - GitHub and other external services: `source ~/.myshrc` before upload
     commands.

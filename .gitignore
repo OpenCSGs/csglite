@@ -12,7 +12,7 @@ internal/server/static/*.svg
 internal/server/static/assets/
 design/
 csghub-lite
-# Local secrets (GitLab PAT for scripts/push.sh); never commit
+# Local secrets (Scion token / OSS keys for release scripts); never commit
 local/secrets.env
 # llama.cpp CUDA Docker build trees (see scripts/llama-build/README.md)
 scripts/llama-build/work/
