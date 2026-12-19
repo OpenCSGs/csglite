@@ -1208,6 +1208,7 @@ func (e *llamaEngine) handleStream(body io.Reader, onToken TokenCallback, opts O
 
 func (e *llamaEngine) handleStreamWithCacheUsage(body io.Reader, onToken TokenCallback, opts Options, collector *CacheUsageCollector) (string, error) {
 	scanner := bufio.NewScanner(body)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxSSELineBytes)
 	var full strings.Builder
 	debugCount := 0
 	sawDone := false
