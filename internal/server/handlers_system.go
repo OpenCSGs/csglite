@@ -200,16 +200,19 @@ func (s *Server) handleSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 		configUpdated = true
 	}
 	if req.AIGatewayURL != nil {
+		s.cloudLoginMu.Lock()
 		aiGatewayURL := strings.TrimSpace(*req.AIGatewayURL)
 		if aiGatewayURL == "" && strings.TrimSpace(os.Getenv(config.EnvAIGatewayURL)) != "" {
 			aiGatewayURL = cloud.DefaultBaseURL
 		}
 		aiGatewayURLUpdated = aiGatewayURL != strings.TrimSpace(s.cfg.AIGatewayURL)
 		if aiGatewayURLUpdated {
+			s.cloudLoginRevision++
 			s.cfg.OpenCSGAPIKey = ""
 			cloudTokenUpdated = true
 		}
 		s.cfg.AIGatewayURL = aiGatewayURL
+		s.cloudLoginMu.Unlock()
 		configUpdated = true
 	}
 	if req.CloudProviderEnabled != nil {

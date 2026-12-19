@@ -3,6 +3,7 @@ package server
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -121,6 +122,10 @@ func (s *Server) handleCloudBrowserCallback(w http.ResponseWriter, r *http.Reque
 	}
 	token, err := csghub.NewClient(attempt.platform, jwt).BrowserLoginToken(r.Context())
 	if err != nil {
+		if errors.Is(err, csghub.ErrAccessTokenLimitReached) {
+			writeCloudAuthCallbackPage(w, false, "token_limit_reached")
+			return
+		}
 		writeCloudAuthCallbackPage(w, false, "login_failed")
 		return
 	}

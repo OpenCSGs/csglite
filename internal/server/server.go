@@ -212,6 +212,10 @@ type Server struct {
 	cloudLoginMu       sync.Mutex
 	cloudLoginAttempts map[string]browserLoginAttempt
 	cloudLoginRevision uint64
+	// cloudAPIKeyMu serializes on-demand API key provisioning when the hub only
+	// exposes a masked built-in key. Always acquire cloudAPIKeyMu before
+	// cloudLoginMu if both are needed.
+	cloudAPIKeyMu sync.Mutex
 
 	// modelSettingsMu guards cfg.Inference.Models. It is written by the
 	// model-config handler and read by every engine load, on different request

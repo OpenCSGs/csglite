@@ -2,7 +2,10 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -125,7 +128,11 @@ func writeCloudAuthCallbackPage(w http.ResponseWriter, success bool, errCode str
 		_, _ = io.WriteString(w, `<!doctype html><html><head><meta charset="utf-8"><title>Login complete</title></head><body style="font-family:system-ui;display:grid;place-items:center;height:100vh;margin:0"><p>Login complete. You can close this window and return to csglite.</p><script>history.replaceState(null,"",location.pathname);window.close();</script></body></html>`)
 		return
 	}
-	_, _ = io.WriteString(w, `<!doctype html><html><head><meta charset="utf-8"><title>Login failed</title></head><body style="font-family:system-ui;display:grid;place-items:center;height:100vh;margin:0"><p>Login failed (`+errCode+`). Please try again.</p><script>history.replaceState(null,"",location.pathname);</script></body></html>`)
+	msg := `Login failed (` + errCode + `). Please try again.`
+	if errCode == "token_limit_reached" {
+		msg = `Login failed (token_limit_reached). Access token limit reached on OpenCSG; please delete an unused access token and try again.`
+	}
+	_, _ = io.WriteString(w, `<!doctype html><html><head><meta charset="utf-8"><title>Login failed</title></head><body style="font-family:system-ui;display:grid;place-items:center;height:100vh;margin:0"><p>`+msg+`</p><script>history.replaceState(null,"",location.pathname);</script></body></html>`)
 }
 
 func (s *Server) handleCloudAuthTokenDelete(w http.ResponseWriter, r *http.Request) {
@@ -160,22 +167,33 @@ func (s *Server) handleCloudAPIKeySave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.cloudLoginMu.Lock()
+	previousAPIKey := s.cfg.OpenCSGAPIKey
 	s.cfg.OpenCSGAPIKey = apiKey
 	if err := config.Save(s.cfg); err != nil {
+		s.cfg.OpenCSGAPIKey = previousAPIKey
+		s.cloudLoginMu.Unlock()
 		writeError(w, http.StatusInternalServerError, "saving API key: "+err.Error())
 		return
 	}
+	s.cloudLoginMu.Unlock()
 	s.refreshCloudCredentials()
 
 	writeJSON(w, http.StatusOK, s.cloudAuthStatus(r.Context()))
 }
 
 func (s *Server) handleCloudAPIKeyDelete(w http.ResponseWriter, r *http.Request) {
+	s.cloudLoginMu.Lock()
+	previousAPIKey := s.cfg.OpenCSGAPIKey
 	s.cfg.OpenCSGAPIKey = ""
 	if err := config.Save(s.cfg); err != nil {
+		s.cfg.OpenCSGAPIKey = previousAPIKey
+		s.cloudLoginMu.Unlock()
 		writeError(w, http.StatusInternalServerError, "clearing API key: "+err.Error())
 		return
 	}
+	s.cloudLoginRevision++
+	s.cloudLoginMu.Unlock()
 	s.refreshCloudCredentials()
 
 	writeJSON(w, http.StatusOK, s.cloudAuthStatus(r.Context()))
@@ -195,9 +213,24 @@ func (s *Server) refreshCloudCredentials() {
 	s.cloudRefreshMu.Unlock()
 }
 
+func (s *Server) cloudCredentialsSnapshot() (serverURL, token, apiKey string, revision uint64) {
+	s.cloudLoginMu.Lock()
+	defer s.cloudLoginMu.Unlock()
+	return strings.TrimSpace(s.cfg.ServerURL), strings.TrimSpace(s.cfg.Token), strings.TrimSpace(s.cfg.OpenCSGAPIKey), s.cloudLoginRevision
+}
+
+func cloudDisplayURL(serverURL string) string {
+	serverURL = strings.TrimRight(strings.TrimSpace(serverURL), "/")
+	if serverURL == "" || serverURL == config.DefaultServerURL {
+		return strings.TrimRight(config.DefaultDisplayURL, "/")
+	}
+	return serverURL
+}
+
 func (s *Server) cloudAuthStatus(ctx context.Context) cloudAuthStatus {
-	displayURL := strings.TrimRight(s.cfg.DisplayURL(), "/")
-	loginURL := s.communityLoginURL(ctx)
+	serverURL, token, apiKey, _ := s.cloudCredentialsSnapshot()
+	displayURL := cloudDisplayURL(serverURL)
+	loginURL := communityLoginURLForServer(ctx, serverURL)
 
 	status := cloudAuthStatus{
 		AuthMode:       "token",
@@ -205,18 +238,17 @@ func (s *Server) cloudAuthStatus(ctx context.Context) cloudAuthStatus {
 		AccessTokenURL: displayURL + "/settings/access-token",
 		RechargeURL:    displayURL + "/settings/recharge-payment",
 	}
-	if apiKey := strings.TrimSpace(s.cfg.OpenCSGAPIKey); apiKey != "" {
+	if apiKey != "" {
 		status.HasAPIKey = true
 		status.APIKeySource = "manual"
 		status.APIKeyPrefix = apiKeyDisplayPrefix(apiKey)
 	}
-	token := strings.TrimSpace(s.cfg.Token)
 	status.HasToken = token != ""
 	if !status.HasToken {
 		return status
 	}
 
-	client := csghub.NewClient(s.cfg.ServerURL, token)
+	client := csghub.NewClient(serverURL, token)
 	user, err := client.GetCurrentUser(ctx)
 	if err != nil || user == nil {
 		return status
@@ -231,13 +263,17 @@ func (s *Server) cloudAuthStatus(ctx context.Context) cloudAuthStatus {
 		UUID:     strings.TrimSpace(user.UUID),
 	}
 	if !status.HasAPIKey {
-		apiKey, err := s.builtinCloudAPIKey(ctx, client, user)
+		builtinKey, err := s.builtinCloudAPIKey(ctx, client, user)
 		if err != nil {
-			status.APIKeyError = err.Error()
+			if errors.Is(err, csghub.ErrBuiltinAPIKeyMasked) || errors.Is(err, csghub.ErrBuiltinAPIKeyNotFound) {
+				status.APIKeyError = "OpenCSG does not return the raw built-in API key; CSGLite will create a dedicated API key automatically on your first cloud request, or you can save one manually."
+			} else {
+				status.APIKeyError = err.Error()
+			}
 		} else {
 			status.HasAPIKey = true
 			status.APIKeySource = "builtin"
-			status.APIKeyPrefix = apiKeyDisplayPrefix(apiKey)
+			status.APIKeyPrefix = apiKeyDisplayPrefix(builtinKey)
 		}
 	}
 	return status
@@ -413,7 +449,8 @@ func (s *Server) hasCloudCredential() bool {
 	if s == nil || s.cfg == nil {
 		return false
 	}
-	return s.cfg.IsCloudProviderEnabled() && (strings.TrimSpace(s.cfg.OpenCSGAPIKey) != "" || strings.TrimSpace(s.cfg.Token) != "")
+	_, token, apiKey, _ := s.cloudCredentialsSnapshot()
+	return s.cfg.IsCloudProviderEnabled() && (apiKey != "" || token != "")
 }
 
 func (s *Server) cloudAPIKey(ctx context.Context) (string, error) {
@@ -423,32 +460,145 @@ func (s *Server) cloudAPIKey(ctx context.Context) (string, error) {
 	if s == nil || s.cfg == nil {
 		return "", inference.NewHTTPStatusError(http.StatusUnauthorized, "Cloud login required. Please sign in to OpenCSG or save an API Key.")
 	}
-	if apiKey := strings.TrimSpace(s.cfg.OpenCSGAPIKey); apiKey != "" {
+	serverURL, token, apiKey, revision := s.cloudCredentialsSnapshot()
+	if apiKey != "" {
 		return apiKey, nil
 	}
-	token := strings.TrimSpace(s.cfg.Token)
 	if token == "" {
 		return "", inference.NewHTTPStatusError(http.StatusUnauthorized, "Cloud login required. Please sign in to OpenCSG or save an API Key.")
 	}
-	client := csghub.NewClient(s.cfg.ServerURL, token)
+	client := csghub.NewClient(serverURL, token)
 	user, err := client.GetCurrentUser(ctx)
 	if err != nil || user == nil {
 		return "", inference.NewHTTPStatusError(http.StatusUnauthorized, "OpenCSG login expired or token is invalid. Please log in again.")
 	}
-	apiKey, err := s.builtinCloudAPIKey(ctx, client, user)
-	if err != nil {
-		return "", inference.NewHTTPStatusError(http.StatusUnauthorized, "Failed to load OpenCSG built-in API Key. Please sign in again or save an API Key.")
+	apiKey, err = s.builtinCloudAPIKey(ctx, client, user)
+	if err == nil {
+		return apiKey, nil
 	}
-	return apiKey, nil
+	if errors.Is(err, csghub.ErrBuiltinAPIKeyMasked) || errors.Is(err, csghub.ErrBuiltinAPIKeyNotFound) {
+		return s.provisionCloudAPIKey(ctx, client, user, serverURL, token, revision)
+	}
+	return "", inference.NewHTTPStatusError(http.StatusUnauthorized, "Failed to load OpenCSG built-in API Key. Please sign in again or save an API Key.")
 }
 
-func (s *Server) builtinCloudAPIKey(ctx context.Context, client *csghub.Client, user *csghub.User) (string, error) {
+func cloudUserNamespace(user *csghub.User) (string, error) {
 	namespace := user.PersonalNamespaceUUID()
 	if namespace == "" {
 		namespace = strings.TrimSpace(user.Username)
 	}
 	if namespace == "" {
 		return "", inference.NewHTTPStatusError(http.StatusUnauthorized, "OpenCSG user namespace is unavailable.")
+	}
+	return namespace, nil
+}
+
+func (s *Server) cloudProvisionAPIKeyName() (name string, stable bool, err error) {
+	if deviceID, devErr := s.licenseDevice(); devErr == nil {
+		var clean strings.Builder
+		for _, r := range strings.ToLower(strings.TrimSpace(deviceID)) {
+			if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+				clean.WriteRune(r)
+				if clean.Len() == 12 {
+					break
+				}
+			}
+		}
+		if clean.Len() >= 8 {
+			return "csglite-" + clean.String(), true, nil
+		}
+	}
+	var random [8]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return "", false, err
+	}
+	return "csglite-" + hex.EncodeToString(random[:]), false, nil
+}
+
+func (s *Server) provisionCloudAPIKey(ctx context.Context, client *csghub.Client, user *csghub.User, serverURL, token string, revision uint64) (string, error) {
+	s.cloudAPIKeyMu.Lock()
+	defer s.cloudAPIKeyMu.Unlock()
+
+	curServerURL, curToken, curAPIKey, curRevision := s.cloudCredentialsSnapshot()
+	if curAPIKey != "" {
+		return curAPIKey, nil
+	}
+	if curRevision != revision || curToken != token || curServerURL != serverURL {
+		return "", inference.NewHTTPStatusError(http.StatusUnauthorized, "OpenCSG login session changed. Please try again.")
+	}
+
+	namespace, err := cloudUserNamespace(user)
+	if err != nil {
+		return "", err
+	}
+
+	keyName, stable, err := s.cloudProvisionAPIKeyName()
+	if err != nil {
+		return "", inference.NewHTTPStatusError(http.StatusInternalServerError, "Failed to generate OpenCSG API Key name.")
+	}
+	createdKey, err := client.CreateAPIKey(ctx, namespace, keyName)
+	if err != nil && stable {
+		// On re-login or after clearing a local key on the same device, replace
+		// only this device's prior csglite key so repeated logins stay within
+		// the account's personal API key limit without touching other devices
+		// or user-created keys.
+		if replacedKey, replaced := s.replaceSameDeviceAPIKey(ctx, client, namespace, keyName); replaced {
+			createdKey, err = replacedKey, nil
+		}
+	}
+	if err != nil {
+		if errors.Is(err, csghub.ErrAPIKeyLimitReached) {
+			apiKeysURL := cloudDisplayURL(serverURL) + "/settings/api-keys"
+			return "", inference.NewHTTPStatusError(http.StatusBadRequest, "OpenCSG API Key limit reached. Please delete an unused API Key at "+apiKeysURL+" or save an existing API Key in settings.")
+		}
+		return "", inference.NewHTTPStatusError(http.StatusUnauthorized, "Failed to create OpenCSG API Key. Please sign in again or save an API Key.")
+	}
+
+	s.cloudLoginMu.Lock()
+	defer s.cloudLoginMu.Unlock()
+	if existing := strings.TrimSpace(s.cfg.OpenCSGAPIKey); existing != "" {
+		return existing, nil
+	}
+	if s.cloudLoginRevision != revision || strings.TrimSpace(s.cfg.Token) != token || strings.TrimSpace(s.cfg.ServerURL) != serverURL {
+		return "", inference.NewHTTPStatusError(http.StatusUnauthorized, "OpenCSG login session changed. Please try again.")
+	}
+	s.cfg.OpenCSGAPIKey = createdKey
+	if err := config.Save(s.cfg); err != nil {
+		log.Printf("cloud api key: saving provisioned key: %v", err)
+	}
+	return createdKey, nil
+}
+
+func (s *Server) replaceSameDeviceAPIKey(ctx context.Context, client *csghub.Client, namespace, keyName string) (string, bool) {
+	keys, err := client.ListAPIKeys(ctx, namespace)
+	if err != nil {
+		return "", false
+	}
+	deleted := false
+	for _, k := range keys {
+		if k.ID <= 0 || strings.EqualFold(strings.TrimSpace(k.TokenType), "builtin") {
+			continue
+		}
+		if strings.TrimSpace(k.TokenName) == keyName {
+			if err := client.DeleteAPIKey(ctx, namespace, k.ID); err == nil {
+				deleted = true
+			}
+		}
+	}
+	if !deleted {
+		return "", false
+	}
+	createdKey, err := client.CreateAPIKey(ctx, namespace, keyName)
+	if err != nil {
+		return "", false
+	}
+	return createdKey, true
+}
+
+func (s *Server) builtinCloudAPIKey(ctx context.Context, client *csghub.Client, user *csghub.User) (string, error) {
+	namespace, err := cloudUserNamespace(user)
+	if err != nil {
+		return "", err
 	}
 	apiKey, err := client.GetBuiltinAPIKey(ctx, namespace)
 	if err != nil {

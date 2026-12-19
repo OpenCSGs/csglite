@@ -13,20 +13,22 @@ import (
 // BrowserLoginToken turns a platform-verified SSO JWT into the same CSGHub
 // access token the legacy lite callback uses. The JWT is never persisted.
 func (c *Client) BrowserLoginToken(ctx context.Context) (string, error) {
-	var me struct {
-		Name string `json:"name"`
-	}
-	if err := c.getJSON(ctx, "/hf/api/whoami-v2", &me); err != nil || strings.TrimSpace(me.Name) == "" {
+	username, err := c.whoami(ctx)
+	if err != nil {
 		return "", fmt.Errorf("platform did not verify the browser login")
 	}
 	var tokens APIResponse[[]TokenDetail]
-	path := "/api/v1/user/" + url.PathEscape(me.Name) + "/tokens?app=csghub"
+	path := "/api/v1/user/" + url.PathEscape(username) + "/tokens?app=git"
 	if err := c.getJSON(ctx, path, &tokens); err != nil {
 		return "", fmt.Errorf("read browser login credentials: %w", err)
 	}
 	for _, token := range tokens.Data {
-		if token.Token != "" && (token.Application == "" || token.Application == "csghub") && (token.ExpireAt.IsZero() || token.ExpireAt.After(time.Now())) {
-			return c.verifyBrowserLoginToken(ctx, token.Token, me.Name)
+		value := strings.TrimSpace(token.Token)
+		app := strings.TrimSpace(token.Application)
+		if value != "" && !isMaskedCredential(value) &&
+			(app == "" || app == "git" || app == "csghub") &&
+			(token.ExpireAt.IsZero() || token.ExpireAt.After(time.Now())) {
+			return c.verifyBrowserLoginToken(ctx, value, username)
 		}
 	}
 	var random [8]byte
@@ -36,13 +38,17 @@ func (c *Client) BrowserLoginToken(ctx context.Context) (string, error) {
 	var created APIResponse[struct {
 		Token string `json:"token"`
 	}]
-	if err := c.postJSON(ctx, "/api/v1/token/csghub/csglite-"+hex.EncodeToString(random[:]), map[string]string{}, &created); err != nil {
+	if err := c.postJSON(ctx, "/api/v1/token/git/csglite-"+hex.EncodeToString(random[:]), map[string]string{}, &created); err != nil {
+		if env, ok := ErrorEnvelopeOf(err); ok && env.Code == errCodeAccessTokenLimitReached {
+			return "", fmt.Errorf("create browser login credential: %w", ErrAccessTokenLimitReached)
+		}
 		return "", fmt.Errorf("create browser login credential: %w", err)
 	}
-	if strings.TrimSpace(created.Data.Token) == "" {
+	tokenValue := strings.TrimSpace(created.Data.Token)
+	if tokenValue == "" || isMaskedCredential(tokenValue) {
 		return "", fmt.Errorf("platform returned an empty login credential")
 	}
-	return c.verifyBrowserLoginToken(ctx, created.Data.Token, me.Name)
+	return c.verifyBrowserLoginToken(ctx, tokenValue, username)
 }
 
 // Confirm that the reusable credential belongs to the verified SSO identity.

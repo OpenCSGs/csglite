@@ -333,6 +333,60 @@ func TestRunConfigURLCredentialChanges(t *testing.T) {
 	}
 }
 
+func TestCLITokenChangesClearCachedAPIKey(t *testing.T) {
+	t.Run("login clears previous API key", func(t *testing.T) {
+		setupCLIConfigHome(t)
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Token = "old-token"
+		cfg.OpenCSGAPIKey = "old-account-key"
+		if err := config.Save(cfg); err != nil {
+			t.Fatal(err)
+		}
+
+		cmd := newLoginCmd()
+		cmd.SetArgs([]string{"--token", "new-account-token"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("login command error: %v", err)
+		}
+		config.Reset()
+		cfg, err = config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Token != "new-account-token" || cfg.OpenCSGAPIKey != "" {
+			t.Fatalf("after login: token=%q apiKey=%q, want new-account-token and empty apiKey", cfg.Token, cfg.OpenCSGAPIKey)
+		}
+	})
+
+	t.Run("config set token clears previous API key", func(t *testing.T) {
+		setupCLIConfigHome(t)
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Token = "old-token"
+		cfg.OpenCSGAPIKey = "old-account-key"
+		if err := config.Save(cfg); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := runConfigSet(nil, []string{"token", "new-account-token"}); err != nil {
+			t.Fatalf("config set token error: %v", err)
+		}
+		config.Reset()
+		cfg, err = config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Token != "new-account-token" || cfg.OpenCSGAPIKey != "" {
+			t.Fatalf("after config set token: token=%q apiKey=%q, want new-account-token and empty apiKey", cfg.Token, cfg.OpenCSGAPIKey)
+		}
+	})
+}
+
 func setupCLIConfigHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()

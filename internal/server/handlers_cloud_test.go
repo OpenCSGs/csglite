@@ -7,7 +7,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/opencsgs/csglite/internal/cloud"
 	"github.com/opencsgs/csglite/internal/config"
@@ -483,5 +486,326 @@ func TestNewCloudEngineResolvesProviderModelAlias(t *testing.T) {
 	}
 	if upstreamModel != "cloud/original" {
 		t.Fatalf("upstream model = %q, want cloud/original", upstreamModel)
+	}
+}
+
+func TestCloudAPIKeyProvisionsWhenBuiltinMasked(t *testing.T) {
+	var createCalls atomic.Int32
+	authServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/hf/api/whoami-v2":
+			_, _ = w.Write([]byte(`{"name":"alice"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/user/alice":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"msg": "OK",
+				"data": map[string]any{
+					"username":   "alice",
+					"uuid":       "user-1",
+					"namespaces": []map[string]any{{"Path": "alice", "Type": "user", "UUID": "personal-ns-1"}},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/personal-ns-1/apikeys/builtin":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"msg":  "OK",
+				"data": map[string]any{"token": "gk********ab"},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/namespaces/personal-ns-1/apikeys":
+			createCalls.Add(1)
+			time.Sleep(25 * time.Millisecond)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"msg":  "OK",
+				"data": map[string]any{"token": "gk-provisioned-key"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer authServer.Close()
+
+	s := newTestServer(t)
+	s.cfg.ServerURL = authServer.URL
+	s.cfg.Token = "access-token"
+
+	// Read-only status polling must not create API keys and should surface a
+	// user-facing explanation rather than a raw sentinel error.
+	status := s.cloudAuthStatus(t.Context())
+	if !status.Authenticated || status.HasAPIKey || !strings.Contains(status.APIKeyError, "first cloud request") {
+		t.Fatalf("status = %+v, want authenticated without API key and with user-facing APIKeyError", status)
+	}
+	if createCalls.Load() != 0 {
+		t.Fatalf("status poll created %d API keys, want 0", createCalls.Load())
+	}
+
+	// Concurrent inference callers must share a single provisioning request.
+	const callers = 5
+	keys := make([]string, callers)
+	errs := make([]error, callers)
+	var wg sync.WaitGroup
+	wg.Add(callers)
+	for i := 0; i < callers; i++ {
+		go func(idx int) {
+			defer wg.Done()
+			keys[idx], errs[idx] = s.cloudAPIKey(t.Context())
+		}(i)
+	}
+	wg.Wait()
+	for i := 0; i < callers; i++ {
+		if errs[i] != nil || keys[i] != "gk-provisioned-key" {
+			t.Fatalf("caller %d got key=%q err=%v, want gk-provisioned-key", i, keys[i], errs[i])
+		}
+	}
+	if s.cfg.OpenCSGAPIKey != "gk-provisioned-key" {
+		t.Fatalf("persisted = %q, want gk-provisioned-key", s.cfg.OpenCSGAPIKey)
+	}
+	if createCalls.Load() != 1 {
+		t.Fatalf("createCalls = %d, want 1", createCalls.Load())
+	}
+}
+
+func TestCloudAPIKeyProvisionsWhenBuiltinDataNull(t *testing.T) {
+	var createCalls atomic.Int32
+	authServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/hf/api/whoami-v2":
+			_, _ = w.Write([]byte(`{"name":"newuser"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/user/newuser":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"msg": "OK",
+				"data": map[string]any{
+					"username":   "newuser",
+					"uuid":       "user-new",
+					"namespaces": []map[string]any{{"Path": "newuser", "Type": "user", "UUID": "ns-new"}},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/ns-new/apikeys/builtin":
+			_, _ = w.Write([]byte(`{"msg":"OK","data":null}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/namespaces/ns-new/apikeys":
+			createCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"msg":  "OK",
+				"data": map[string]any{"token": "gk-new-user-key"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer authServer.Close()
+
+	s := newTestServer(t)
+	s.cfg.ServerURL = authServer.URL
+	s.cfg.Token = "new-user-token"
+
+	key, err := s.cloudAPIKey(t.Context())
+	if err != nil {
+		t.Fatalf("cloudAPIKey error: %v", err)
+	}
+	if key != "gk-new-user-key" || s.cfg.OpenCSGAPIKey != "gk-new-user-key" || createCalls.Load() != 1 {
+		t.Fatalf("key=%q persisted=%q createCalls=%d", key, s.cfg.OpenCSGAPIKey, createCalls.Load())
+	}
+}
+
+func TestCloudAPIKeyLimitReachedError(t *testing.T) {
+	authServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/hf/api/whoami-v2":
+			_, _ = w.Write([]byte(`{"name":"alice"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/user/alice":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"msg": "OK",
+				"data": map[string]any{
+					"username":   "alice",
+					"uuid":       "user-1",
+					"namespaces": []map[string]any{{"Path": "alice", "Type": "user", "UUID": "personal-ns-1"}},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/personal-ns-1/apikeys/builtin":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"msg":  "OK",
+				"data": map[string]any{"token": "gk********ab"},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/namespaces/personal-ns-1/apikeys":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"code":"USER-ERR-31","msg":"API key limit reached"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer authServer.Close()
+
+	s := newTestServer(t)
+	s.cfg.ServerURL = authServer.URL
+	s.cfg.Token = "access-token"
+
+	_, err := s.cloudAPIKey(t.Context())
+	if err == nil {
+		t.Fatal("expected API key limit error")
+	}
+	if inference.HTTPStatusCode(err) != http.StatusBadRequest ||
+		!strings.Contains(inference.HTTPErrorMessage(err), "API Key limit reached") ||
+		!strings.Contains(inference.HTTPErrorMessage(err), "/settings/api-keys") {
+		t.Fatalf("err = %v, want 400 with API Key limit reached message and settings URL", err)
+	}
+}
+
+func TestCloudAPIKeyReplacesSameDeviceKeyOnRelogin(t *testing.T) {
+	var createdName string
+	var deletedIDs []string
+	var postCalls atomic.Int32
+	authServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/hf/api/whoami-v2":
+			_, _ = w.Write([]byte(`{"name":"alice"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/user/alice":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"msg": "OK",
+				"data": map[string]any{
+					"username":   "alice",
+					"uuid":       "user-1",
+					"namespaces": []map[string]any{{"Path": "alice", "Type": "user", "UUID": "personal-ns-1"}},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/personal-ns-1/apikeys/builtin":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"msg":  "OK",
+				"data": map[string]any{"token": "gk********ab"},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/namespaces/personal-ns-1/apikeys":
+			var body struct {
+				Name string `json:"name"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			createdName = body.Name
+			if postCalls.Add(1) == 1 {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"code":"USER-ERR-31","msg":"API key limit reached"}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"msg":  "OK",
+				"data": map[string]any{"token": "gk-rotated-same-device"},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/personal-ns-1/apikeys":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"msg": "OK",
+				"data": []map[string]any{
+					{"id": 1, "token_name": createdName, "token_type": "builtin"},
+					{"id": 10, "token_name": "my-manual-key", "token_type": "owner"},
+					{"id": 20, "token_name": "csglite-otherdevice1", "token_type": "owner"},
+					{"id": 30, "token_name": createdName, "token_type": "owner"},
+				},
+			})
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v1/namespaces/personal-ns-1/apikeys/"):
+			deletedIDs = append(deletedIDs, strings.TrimPrefix(r.URL.Path, "/api/v1/namespaces/personal-ns-1/apikeys/"))
+			_, _ = w.Write([]byte(`{"msg":"OK"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer authServer.Close()
+
+	s := newTestServer(t)
+	s.cfg.ServerURL = authServer.URL
+	s.cfg.Token = "access-token"
+
+	key, err := s.cloudAPIKey(t.Context())
+	if err != nil {
+		t.Fatalf("cloudAPIKey error: %v", err)
+	}
+	if key != "gk-rotated-same-device" || s.cfg.OpenCSGAPIKey != "gk-rotated-same-device" {
+		t.Fatalf("key = %q, persisted = %q, want gk-rotated-same-device", key, s.cfg.OpenCSGAPIKey)
+	}
+	if len(deletedIDs) != 1 || deletedIDs[0] != "30" {
+		t.Fatalf("deletedIDs = %v, want only [30] (same-device owner key)", deletedIDs)
+	}
+	if postCalls.Load() != 2 {
+		t.Fatalf("postCalls = %d, want 2", postCalls.Load())
+	}
+}
+
+func TestCloudAPIKeyProvisionDoesNotSaveAfterLogout(t *testing.T) {
+	var s *Server
+	authServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/hf/api/whoami-v2":
+			_, _ = w.Write([]byte(`{"name":"alice"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/user/alice":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"msg":  "OK",
+				"data": map[string]any{"username": "alice", "uuid": "user-1"},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/user-1/apikeys/builtin":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"msg":  "OK",
+				"data": map[string]any{"token": "gk********ab"},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/namespaces/user-1/apikeys":
+			// Simulate concurrent disconnect while the key creation request is in flight.
+			delW := httptest.NewRecorder()
+			s.handleCloudAuthTokenDelete(delW, httptest.NewRequest(http.MethodDelete, "/api/cloud/auth/token", nil))
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"msg":  "OK",
+				"data": map[string]any{"token": "gk-stale-key"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer authServer.Close()
+
+	s = newTestServer(t)
+	s.cfg.ServerURL = authServer.URL
+	s.cfg.Token = "access-token"
+
+	if _, err := s.cloudAPIKey(t.Context()); err == nil {
+		t.Fatal("expected error when session logged out during provisioning")
+	}
+	if s.cfg.OpenCSGAPIKey != "" {
+		t.Fatalf("OpenCSGAPIKey = %q, want empty after logout", s.cfg.OpenCSGAPIKey)
+	}
+}
+
+func TestCloudAPIKeyProvisionDoesNotSaveAfterAIGatewayChange(t *testing.T) {
+	var s *Server
+	authServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/hf/api/whoami-v2":
+			_, _ = w.Write([]byte(`{"name":"alice"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/user/alice":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"msg":  "OK",
+				"data": map[string]any{"username": "alice", "uuid": "user-1"},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/user-1/apikeys/builtin":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"msg":  "OK",
+				"data": map[string]any{"token": "gk********ab"},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/namespaces/user-1/apikeys":
+			// Simulate concurrent AI Gateway URL change while provisioning is in flight.
+			req := httptest.NewRequest(http.MethodPost, "/api/settings", strings.NewReader(`{"ai_gateway_url":"https://other-gateway.example"}`))
+			rec := httptest.NewRecorder()
+			s.handleSettingsUpdate(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Errorf("handleSettingsUpdate status = %d: %s", rec.Code, rec.Body.String())
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"msg":  "OK",
+				"data": map[string]any{"token": "gk-old-gateway-key"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer authServer.Close()
+
+	s = newTestServer(t)
+	s.cfg.ServerURL = authServer.URL
+	s.cfg.Token = "access-token"
+
+	if _, err := s.cloudAPIKey(t.Context()); err == nil {
+		t.Fatal("expected error when AI Gateway URL changed during provisioning")
+	}
+	if _, _, apiKey, _ := s.cloudCredentialsSnapshot(); apiKey != "" {
+		t.Fatalf("OpenCSGAPIKey = %q, want empty after gateway change", apiKey)
 	}
 }

@@ -37,6 +37,7 @@ func newLoginCmd() *cobra.Command {
 			}
 
 			cfg.Token = token
+			cfg.OpenCSGAPIKey = ""
 			if err := config.Save(cfg); err != nil {
 				return fmt.Errorf("saving config: %w", err)
 			}
