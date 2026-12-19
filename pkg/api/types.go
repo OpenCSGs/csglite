@@ -436,6 +436,7 @@ type RunningModel struct {
 type Message struct {
 	Role             string      `json:"role"`
 	Content          interface{} `json:"content"`
+	Refusal          string      `json:"refusal,omitempty"`
 	Thinking         string      `json:"thinking,omitempty"`
 	ReasoningContent string      `json:"reasoning_content,omitempty"`
 	Reasoning        string      `json:"reasoning,omitempty"`

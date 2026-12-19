@@ -176,7 +176,7 @@ func shouldEmitToolChunk(msg *api.Message) bool {
 	if len(msg.ToolCalls) > 0 {
 		return true
 	}
-	if msg.Thinking != "" || msg.ReasoningContent != "" || msg.Reasoning != "" {
+	if msg.Refusal != "" || msg.Thinking != "" || msg.ReasoningContent != "" || msg.Reasoning != "" {
 		return true
 	}
 	if s, ok := msg.Content.(string); ok {
@@ -442,6 +442,9 @@ func openAIChatResponseToOllama(model string, resp api.OpenAIChatResponse) (api.
 	out := &api.Message{
 		Role:    "assistant",
 		Content: contentOrEmpty(msg.Content),
+	}
+	if msg.Refusal != "" {
+		out.Refusal = msg.Refusal
 	}
 	if msg.Thinking != "" {
 		out.Thinking = msg.Thinking

@@ -15343,6 +15343,9 @@
           "reasoning": {
             "type": "string"
           },
+          "refusal": {
+            "type": "string"
+          },
           "tool_calls": {
             "type": "array",
             "items": {
