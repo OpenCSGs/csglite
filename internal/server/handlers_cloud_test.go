@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -489,6 +490,25 @@ func TestNewCloudEngineResolvesProviderModelAlias(t *testing.T) {
 	}
 }
 
+func newCloudAuthTestServer(t *testing.T, serverURL string) *Server {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	dir := t.TempDir()
+	cfg := &config.Config{
+		ServerURL:  serverURL,
+		ListenAddr: ":0",
+		ModelDir:   filepath.Join(dir, "models"),
+		DatasetDir: filepath.Join(dir, "datasets"),
+	}
+	return &Server{
+		cfg:         cfg,
+		storageRoot: dir,
+		cloud:       cloud.NewService(""),
+	}
+}
+
 func TestCloudAPIKeyProvisionsWhenBuiltinMasked(t *testing.T) {
 	var createCalls atomic.Int32
 	authServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -522,8 +542,7 @@ func TestCloudAPIKeyProvisionsWhenBuiltinMasked(t *testing.T) {
 	}))
 	defer authServer.Close()
 
-	s := newTestServer(t)
-	s.cfg.ServerURL = authServer.URL
+	s := newCloudAuthTestServer(t, authServer.URL)
 	s.cfg.Token = "access-token"
 
 	// Read-only status polling must not create API keys and should surface a
@@ -591,8 +610,7 @@ func TestCloudAPIKeyProvisionsWhenBuiltinDataNull(t *testing.T) {
 	}))
 	defer authServer.Close()
 
-	s := newTestServer(t)
-	s.cfg.ServerURL = authServer.URL
+	s := newCloudAuthTestServer(t, authServer.URL)
 	s.cfg.Token = "new-user-token"
 
 	key, err := s.cloudAPIKey(t.Context())
@@ -632,8 +650,7 @@ func TestCloudAPIKeyLimitReachedError(t *testing.T) {
 	}))
 	defer authServer.Close()
 
-	s := newTestServer(t)
-	s.cfg.ServerURL = authServer.URL
+	s := newCloudAuthTestServer(t, authServer.URL)
 	s.cfg.Token = "access-token"
 
 	_, err := s.cloudAPIKey(t.Context())
@@ -703,8 +720,7 @@ func TestCloudAPIKeyReplacesSameDeviceKeyOnRelogin(t *testing.T) {
 	}))
 	defer authServer.Close()
 
-	s := newTestServer(t)
-	s.cfg.ServerURL = authServer.URL
+	s := newCloudAuthTestServer(t, authServer.URL)
 	s.cfg.Token = "access-token"
 
 	key, err := s.cloudAPIKey(t.Context())
@@ -752,8 +768,7 @@ func TestCloudAPIKeyProvisionDoesNotSaveAfterLogout(t *testing.T) {
 	}))
 	defer authServer.Close()
 
-	s = newTestServer(t)
-	s.cfg.ServerURL = authServer.URL
+	s = newCloudAuthTestServer(t, authServer.URL)
 	s.cfg.Token = "access-token"
 
 	if _, err := s.cloudAPIKey(t.Context()); err == nil {
@@ -798,8 +813,7 @@ func TestCloudAPIKeyProvisionDoesNotSaveAfterAIGatewayChange(t *testing.T) {
 	}))
 	defer authServer.Close()
 
-	s = newTestServer(t)
-	s.cfg.ServerURL = authServer.URL
+	s = newCloudAuthTestServer(t, authServer.URL)
 	s.cfg.Token = "access-token"
 
 	if _, err := s.cloudAPIKey(t.Context()); err == nil {

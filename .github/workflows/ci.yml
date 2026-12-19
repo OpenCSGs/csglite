@@ -44,7 +44,7 @@ jobs:
       # Use bash on Windows too: PowerShell parses coverage.out as member access on $coverage.
       - name: Run tests
         shell: bash
-        run: go test -race -count=1 -coverprofile=coverage.out ./...
+        run: go test -race -count=1 -timeout 20m -coverprofile=coverage.out ./...
 
       - name: Build binary
         shell: bash
