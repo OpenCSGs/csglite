@@ -53,6 +53,7 @@ func tensorTypes(parameters map[string]int64) string {
 }
 
 func summaryFromReadme(readme string) string {
+	readme = strings.TrimPrefix(readme, "\uFEFF")
 	readme = strings.TrimSpace(readme)
 	if strings.HasPrefix(readme, "---") {
 		if end := strings.Index(readme[3:], "\n---"); end >= 0 {
