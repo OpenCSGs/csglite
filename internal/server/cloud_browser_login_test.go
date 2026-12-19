@@ -20,17 +20,21 @@ func browserLoginFixture(t *testing.T) (*Server, *atomic.Int32) {
 		case "/login":
 			http.Redirect(w, r, "https://iam.example.test/authorize?client_id=example&redirect_uri=https%3A%2F%2Fhub.example.test%2Fcallback&state=casdoor", 302)
 		case "/hf/api/whoami-v2":
-			verifies.Add(1)
-			if r.Header.Get("Authorization") != "Bearer verified-jwt" {
+			switch r.Header.Get("Authorization") {
+			case "Bearer verified-jwt":
+				verifies.Add(1)
+				_, _ = w.Write([]byte(`{"name":"alice"}`))
+			case "Bearer platform-pat":
+				_, _ = w.Write([]byte(`{"name":"alice"}`))
+			default:
+				verifies.Add(1)
 				w.WriteHeader(401)
-				return
 			}
-			_, _ = w.Write([]byte(`{"name":"alice"}`))
 		case "/api/v1/user/alice/tokens":
-			if r.Header.Get("Authorization") != "Bearer verified-jwt" || r.URL.Query().Get("app") != "csghub" {
+			if r.Header.Get("Authorization") != "Bearer verified-jwt" || r.URL.Query().Get("app") != "git" {
 				t.Error("SSO exchange lost its platform identity")
 			}
-			_, _ = w.Write([]byte(`{"data":[{"token":"platform-pat","application":"csghub"}]}`))
+			_, _ = w.Write([]byte(`{"data":[{"token":"platform-pat","application":"git"}]}`))
 		case "/api/v1/token/platform-pat":
 			_, _ = w.Write([]byte(`{"data":{"user_name":"alice","user_uuid":"alice-id"}}`))
 		case "/api/v1/user/alice":
@@ -183,5 +187,38 @@ func TestCloudBrowserLoginCannotStartWithoutConsoleAccess(t *testing.T) {
 	s.publicClusterWebRoutes(s.storageRoot).ServeHTTP(w, req)
 	if w.Code != http.StatusUnauthorized || verifies.Load() != 0 || len(s.cloudLoginAttempts) != 0 {
 		t.Fatalf("unauthenticated visitor started SSO: %d", w.Code)
+	}
+}
+
+func TestCloudBrowserLoginReportsAccessTokenLimitReached(t *testing.T) {
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/login":
+			http.Redirect(w, r, "https://iam.example.test/authorize?client_id=example&redirect_uri=https%3A%2F%2Fhub.example.test%2Fcallback&state=casdoor", 302)
+		case r.URL.Path == "/hf/api/whoami-v2":
+			_, _ = w.Write([]byte(`{"name":"alice"}`))
+		case r.URL.Path == "/api/v1/user/alice/tokens":
+			_, _ = w.Write([]byte(`{"data":[{"token":"pl********at","application":"git"}]}`))
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/token/git/csglite-"):
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"code":"USER-ERR-32","msg":"Access token limit reached"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(hub.Close)
+
+	s := newTestServer(t)
+	s.cfg.ServerURL = hub.URL
+	cookie, callback := beginBrowserLogin(t, s, "https://gateway.example:8080")
+	w := finishBrowserLogin(s, cookie, callback, "verified-jwt")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), "token_limit_reached") || !strings.Contains(w.Body.String(), "Access token limit reached") {
+		t.Fatalf("body = %q, want token_limit_reached guidance", w.Body.String())
+	}
+	if s.cfg.Token != "" {
+		t.Fatalf("Token = %q, want empty on limit failure", s.cfg.Token)
 	}
 }

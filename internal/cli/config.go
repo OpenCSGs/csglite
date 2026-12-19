@@ -202,6 +202,7 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 		cfg.ListenAddr = strings.TrimSpace(value)
 	case "token":
 		cfg.Token = strings.TrimSpace(value)
+		cfg.OpenCSGAPIKey = ""
 	case "cluster_secret":
 		secret := strings.TrimSpace(value)
 		if len(secret) < cluster.MinAutoFormSecretLen {
