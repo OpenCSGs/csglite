@@ -799,6 +799,12 @@ func normalizeFilter(filter RequestFilter) RequestFilter {
 	return filter
 }
 
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+func likeContainsPattern(value string) string {
+	return "%" + likeEscaper.Replace(strings.ToLower(value)) + "%"
+}
+
 func requestWhere(filter RequestFilter) (string, []any) {
 	clauses := make([]string, 0, 7)
 	args := make([]any, 0, 7)
@@ -815,8 +821,8 @@ func requestWhere(filter RequestFilter) (string, []any) {
 		args = append(args, value)
 	}
 	if value := strings.TrimSpace(filter.Model); value != "" {
-		clauses = append(clauses, "LOWER(model) LIKE ?")
-		args = append(args, "%"+strings.ToLower(value)+"%")
+		clauses = append(clauses, `LOWER(model) LIKE ? ESCAPE '\'`)
+		args = append(args, likeContainsPattern(value))
 	}
 	if value := strings.TrimSpace(filter.Source); value != "" {
 		clauses = append(clauses, "(source = ? OR source_type = ? OR pool_id = ?)")
@@ -827,8 +833,8 @@ func requestWhere(filter RequestFilter) (string, []any) {
 		args = append(args, value)
 	}
 	if value := strings.TrimSpace(filter.Query); value != "" {
-		like := "%" + strings.ToLower(value) + "%"
-		clauses = append(clauses, "(LOWER(id) LIKE ? OR LOWER(request_id) LIKE ? OR LOWER(trace_id) LIKE ? OR LOWER(b3_trace_id) LIKE ? OR LOWER(thread_id) LIKE ? OR LOWER(model) LIKE ?)")
+		like := likeContainsPattern(value)
+		clauses = append(clauses, `(LOWER(id) LIKE ? ESCAPE '\' OR LOWER(request_id) LIKE ? ESCAPE '\' OR LOWER(trace_id) LIKE ? ESCAPE '\' OR LOWER(b3_trace_id) LIKE ? ESCAPE '\' OR LOWER(thread_id) LIKE ? ESCAPE '\' OR LOWER(model) LIKE ? ESCAPE '\')`)
 		args = append(args, like, like, like, like, like, like)
 	}
 	if len(clauses) == 0 {
@@ -855,8 +861,8 @@ func traceQueryParts(filter RequestFilter) (string, []any, string) {
 		clauses = append(clauses, "SUM(CASE WHEN status != 'completed' THEN 1 ELSE 0 END) > 0")
 	}
 	if value := strings.TrimSpace(filter.Model); value != "" {
-		clauses = append(clauses, "SUM(CASE WHEN LOWER(model) LIKE ? THEN 1 ELSE 0 END) > 0")
-		args = append(args, "%"+strings.ToLower(value)+"%")
+		clauses = append(clauses, `SUM(CASE WHEN LOWER(model) LIKE ? ESCAPE '\' THEN 1 ELSE 0 END) > 0`)
+		args = append(args, likeContainsPattern(value))
 	}
 	if value := strings.TrimSpace(filter.Source); value != "" {
 		clauses = append(clauses, "SUM(CASE WHEN source = ? OR source_type = ? OR pool_id = ? THEN 1 ELSE 0 END) > 0")
@@ -867,10 +873,10 @@ func traceQueryParts(filter RequestFilter) (string, []any, string) {
 		args = append(args, value)
 	}
 	if value := strings.TrimSpace(filter.Query); value != "" {
-		like := "%" + strings.ToLower(value) + "%"
+		like := likeContainsPattern(value)
 		clauses = append(clauses, `SUM(CASE WHEN
-			LOWER(id) LIKE ? OR LOWER(request_id) LIKE ? OR LOWER(trace_id) LIKE ? OR
-			LOWER(b3_trace_id) LIKE ? OR LOWER(thread_id) LIKE ? OR LOWER(model) LIKE ?
+			LOWER(id) LIKE ? ESCAPE '\' OR LOWER(request_id) LIKE ? ESCAPE '\' OR LOWER(trace_id) LIKE ? ESCAPE '\' OR
+			LOWER(b3_trace_id) LIKE ? ESCAPE '\' OR LOWER(thread_id) LIKE ? ESCAPE '\' OR LOWER(model) LIKE ? ESCAPE '\'
 			THEN 1 ELSE 0 END) > 0`)
 		args = append(args, like, like, like, like, like, like)
 	}
