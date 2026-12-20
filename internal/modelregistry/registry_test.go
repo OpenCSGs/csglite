@@ -264,6 +264,13 @@ func TestSummaryFromReadmeSkipsHeadingsAndBadges(t *testing.T) {
 	}
 }
 
+func TestSummaryFromReadmeStripsUTF8BOMBeforeFrontmatter(t *testing.T) {
+	readme := "\uFEFF---\nlicense: apache-2.0\ntags:\n- chat\n---\n\n# Demo\n\nA **useful** [model](https://example.com) for local inference."
+	if got := summaryFromReadme(readme); got != "A useful model for local inference." {
+		t.Fatalf("summary = %q, want %q", got, "A useful model for local inference.")
+	}
+}
+
 func countRegistryTags(tags []csghub.Tag, category, name string) int {
 	count := 0
 	for _, tag := range tags {
