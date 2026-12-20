@@ -239,7 +239,7 @@ func TestResponsesUsageFromOpenAIDerivesOutputTokens(t *testing.T) {
 	}
 }
 
-func TestResponsesUsageFromOpenAIWithoutTotalTokens(t *testing.T) {
+func TestResponsesUsageFromOpenAIPartialCounts(t *testing.T) {
 	tests := []struct {
 		name       string
 		usage      api.OpenAIUsage
@@ -267,6 +267,34 @@ func TestResponsesUsageFromOpenAIWithoutTotalTokens(t *testing.T) {
 			wantInput:  10,
 			wantOutput: 35,
 			wantTotal:  45,
+		},
+		{
+			name:       "prompt equals total",
+			usage:      api.OpenAIUsage{PromptTokens: 20, TotalTokens: 20},
+			wantInput:  20,
+			wantOutput: estimateAnthropicTokens("short reply"),
+			wantTotal:  20 + estimateAnthropicTokens("short reply"),
+		},
+		{
+			name:       "completion equals total",
+			usage:      api.OpenAIUsage{CompletionTokens: 35, TotalTokens: 35},
+			wantInput:  10,
+			wantOutput: 35,
+			wantTotal:  45,
+		},
+		{
+			name:       "input derived from total and completion",
+			usage:      api.OpenAIUsage{CompletionTokens: 35, TotalTokens: 50},
+			wantInput:  15,
+			wantOutput: 35,
+			wantTotal:  50,
+		},
+		{
+			name:       "total below the sum of both sides",
+			usage:      api.OpenAIUsage{PromptTokens: 20, CompletionTokens: 35, TotalTokens: 40},
+			wantInput:  20,
+			wantOutput: 35,
+			wantTotal:  55,
 		},
 		{
 			name:       "all zero falls back to estimates",
