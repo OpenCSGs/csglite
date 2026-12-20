@@ -525,3 +525,218 @@ func TestHandleOpenAIAudioTranscriptionsStreamsCloudPlainText(t *testing.T) {
 		t.Fatalf("stream response body = %s", w.Body.String())
 	}
 }
+
+func TestHandleOpenAIAudioTranscriptionsStreamsCloudSourceUpstreamError(t *testing.T) {
+	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
+	}))
+	defer apiServer.Close()
+
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	if err := writer.WriteField("model", "FunAudioLLM/Fun-ASR-Nano-2512:s-test"); err != nil {
+		t.Fatalf("write model field: %v", err)
+	}
+	if err := writer.WriteField("source", "cloud"); err != nil {
+		t.Fatalf("write source field: %v", err)
+	}
+	if err := writer.WriteField("stream", "true"); err != nil {
+		t.Fatalf("write stream field: %v", err)
+	}
+	part, err := writer.CreateFormFile("file", "clip.mp3")
+	if err != nil {
+		t.Fatalf("create file part: %v", err)
+	}
+	if _, err := part.Write([]byte("audio bytes")); err != nil {
+		t.Fatalf("write file part: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close multipart writer: %v", err)
+	}
+
+	s := newTestServerWithConfig(t, &config.Config{
+		ModelDir:      config.ModelDirForStorage(t.TempDir()),
+		DatasetDir:    config.DatasetDirForStorage(t.TempDir()),
+		AIGatewayURL:  apiServer.URL,
+		OpenCSGAPIKey: "test-key",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/v1/audio/transcriptions", &body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	w := httptest.NewRecorder()
+
+	s.handleOpenAIAudioTranscriptions(w, req)
+
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want %d, body = %s", w.Code, http.StatusTooManyRequests, w.Body.String())
+	}
+	if !strings.Contains(w.Header().Get("Content-Type"), "application/json") {
+		t.Fatalf("Content-Type = %q, want application/json", w.Header().Get("Content-Type"))
+	}
+	if !strings.Contains(w.Body.String(), "rate limit exceeded") {
+		t.Fatalf("body = %q, want rate limit exceeded", w.Body.String())
+	}
+}
+
+func TestHandleOpenAIAudioTranscriptionsStreamsCloudFallbackUpstreamError(t *testing.T) {
+	apiServer := newCloudCatalogAndInferenceServer(t, "FunAudioLLM/Fun-ASR-Nano-2512:s-test", "automatic-speech-recognition", "/v1/audio/transcriptions", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "upstream unavailable", http.StatusBadGateway)
+	})
+	defer apiServer.Close()
+
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	if err := writer.WriteField("model", "FunAudioLLM/Fun-ASR-Nano-2512:s-test"); err != nil {
+		t.Fatalf("write model field: %v", err)
+	}
+	if err := writer.WriteField("stream", "true"); err != nil {
+		t.Fatalf("write stream field: %v", err)
+	}
+	part, err := writer.CreateFormFile("file", "clip.mp3")
+	if err != nil {
+		t.Fatalf("create file part: %v", err)
+	}
+	if _, err := part.Write([]byte("audio bytes")); err != nil {
+		t.Fatalf("write file part: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close multipart writer: %v", err)
+	}
+
+	s := newTestServerWithConfig(t, &config.Config{
+		ModelDir:      config.ModelDirForStorage(t.TempDir()),
+		DatasetDir:    config.DatasetDirForStorage(t.TempDir()),
+		AIGatewayURL:  apiServer.URL,
+		OpenCSGAPIKey: "test-key",
+	})
+	attachCloudTestService(s, apiServer.URL)
+	req := httptest.NewRequest(http.MethodPost, "/v1/audio/transcriptions", &body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	w := httptest.NewRecorder()
+
+	s.handleOpenAIAudioTranscriptions(w, req)
+
+	if w.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want %d, body = %s", w.Code, http.StatusBadGateway, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "upstream unavailable") {
+		t.Fatalf("body = %q, want upstream unavailable", w.Body.String())
+	}
+}
+
+func TestHandleOpenAIAudioTranscriptionsStreamsCloudSourceInvalidJSONError(t *testing.T) {
+	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, "{not json")
+	}))
+	defer apiServer.Close()
+
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	if err := writer.WriteField("model", "FunAudioLLM/Fun-ASR-Nano-2512:s-test"); err != nil {
+		t.Fatalf("write model field: %v", err)
+	}
+	if err := writer.WriteField("source", "cloud"); err != nil {
+		t.Fatalf("write source field: %v", err)
+	}
+	if err := writer.WriteField("stream", "true"); err != nil {
+		t.Fatalf("write stream field: %v", err)
+	}
+	part, err := writer.CreateFormFile("file", "clip.mp3")
+	if err != nil {
+		t.Fatalf("create file part: %v", err)
+	}
+	if _, err := part.Write([]byte("audio bytes")); err != nil {
+		t.Fatalf("write file part: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close multipart writer: %v", err)
+	}
+
+	s := newTestServerWithConfig(t, &config.Config{
+		ModelDir:      config.ModelDirForStorage(t.TempDir()),
+		DatasetDir:    config.DatasetDirForStorage(t.TempDir()),
+		AIGatewayURL:  apiServer.URL,
+		OpenCSGAPIKey: "test-key",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/v1/audio/transcriptions", &body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	w := httptest.NewRecorder()
+
+	s.handleOpenAIAudioTranscriptions(w, req)
+
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d, body = %s", w.Code, http.StatusInternalServerError, w.Body.String())
+	}
+	if !strings.Contains(w.Header().Get("Content-Type"), "application/json") {
+		t.Fatalf("Content-Type = %q, want application/json", w.Header().Get("Content-Type"))
+	}
+	if !strings.Contains(w.Body.String(), "decoding cloud audio transcription response") {
+		t.Fatalf("body = %q, want decode error", w.Body.String())
+	}
+}
+
+func TestHandleOpenAIAudioTranscriptionsStreamsCloudSourceMidStreamError(t *testing.T) {
+	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Fatal("response writer does not support hijacking")
+		}
+		conn, bufw, err := hj.Hijack()
+		if err != nil {
+			t.Fatalf("hijack: %v", err)
+		}
+		defer conn.Close()
+		chunk := "data: {\"text\":\"hello \",\"done\":false}\n\n"
+		_, _ = io.WriteString(bufw, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 4096\r\n\r\n"+chunk)
+		_ = bufw.Flush()
+	}))
+	defer apiServer.Close()
+
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	if err := writer.WriteField("model", "FunAudioLLM/Fun-ASR-Nano-2512:s-test"); err != nil {
+		t.Fatalf("write model field: %v", err)
+	}
+	if err := writer.WriteField("source", "cloud"); err != nil {
+		t.Fatalf("write source field: %v", err)
+	}
+	if err := writer.WriteField("stream", "true"); err != nil {
+		t.Fatalf("write stream field: %v", err)
+	}
+	part, err := writer.CreateFormFile("file", "clip.mp3")
+	if err != nil {
+		t.Fatalf("create file part: %v", err)
+	}
+	if _, err := part.Write([]byte("audio bytes")); err != nil {
+		t.Fatalf("write file part: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close multipart writer: %v", err)
+	}
+
+	s := newTestServerWithConfig(t, &config.Config{
+		ModelDir:      config.ModelDirForStorage(t.TempDir()),
+		DatasetDir:    config.DatasetDirForStorage(t.TempDir()),
+		AIGatewayURL:  apiServer.URL,
+		OpenCSGAPIKey: "test-key",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/v1/audio/transcriptions", &body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	w := httptest.NewRecorder()
+
+	s.handleOpenAIAudioTranscriptions(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d, body = %s", w.Code, http.StatusOK, w.Body.String())
+	}
+	if !strings.Contains(w.Header().Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("Content-Type = %q, want text/event-stream", w.Header().Get("Content-Type"))
+	}
+	respBody := w.Body.String()
+	if !strings.Contains(respBody, `"text":"hello "`) {
+		t.Fatalf("expected initial chunk in body, got %q", respBody)
+	}
+	if !strings.Contains(respBody, `"error":`) || !strings.Contains(respBody, `"done":true`) {
+		t.Fatalf("expected SSE error event in body, got %q", respBody)
+	}
+}
