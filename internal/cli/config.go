@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"github.com/opencsgs/csglite/ee/cluster"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/opencsgs/csglite/internal/cloud"
+	"github.com/opencsgs/csglite/internal/cloudauth"
 	"github.com/opencsgs/csglite/internal/config"
 	"github.com/spf13/cobra"
 )
@@ -143,6 +145,7 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 
 	key, value := strings.TrimSpace(args[0]), args[1]
 	syncToken := false
+	clearOAuth := false
 	switch key {
 	case "server_url":
 		serverURL := strings.TrimSpace(value)
@@ -150,7 +153,8 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 			serverURL = config.DefaultServerURL
 		}
 		if serverURL != strings.TrimSpace(cfg.ServerURL) {
-			syncToken = strings.TrimSpace(cfg.Token) != ""
+			syncToken = strings.TrimSpace(cfg.Token) != "" || cloudauth.HasActiveOAuthSession(cfg)
+			clearOAuth = true
 			cfg.Token = ""
 			cfg.OpenCSGAPIKey = ""
 		}
@@ -201,6 +205,7 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 	case "listen_addr":
 		cfg.ListenAddr = strings.TrimSpace(value)
 	case "token":
+		clearOAuth = true
 		cfg.Token = strings.TrimSpace(value)
 		cfg.OpenCSGAPIKey = ""
 	case "cluster_secret":
@@ -221,8 +226,15 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 	if err := config.Save(cfg); err != nil {
 		return fmt.Errorf("saving config: %w", err)
 	}
-	if key == "token" || syncToken {
+	if clearOAuth {
+		if mgr, mgrErr := cloudauth.DefaultManager(); mgrErr == nil {
+			_ = mgr.RevokeAndDelete(commandContext(cmd))
+		}
+	}
+	if key == "token" {
 		warnIfTokenSyncFailed(cfg)
+	} else if key == "server_url" || syncToken {
+		warnIfAuthReloadFailed(cfg)
 	}
 
 	fmt.Printf("Set %s = %s\n", key, displayConfigValue(cfg, key))
@@ -240,10 +252,12 @@ func runConfigUnset(cmd *cobra.Command, args []string) error {
 
 	key := strings.TrimSpace(args[0])
 	syncToken := false
+	clearOAuth := false
 	switch key {
 	case "server_url":
 		if strings.TrimSpace(cfg.ServerURL) != config.DefaultServerURL {
-			syncToken = strings.TrimSpace(cfg.Token) != ""
+			syncToken = strings.TrimSpace(cfg.Token) != "" || cloudauth.HasActiveOAuthSession(cfg)
+			clearOAuth = true
 			cfg.Token = ""
 			cfg.OpenCSGAPIKey = ""
 		}
@@ -266,8 +280,13 @@ func runConfigUnset(cmd *cobra.Command, args []string) error {
 	if err := config.Save(cfg); err != nil {
 		return fmt.Errorf("saving config: %w", err)
 	}
-	if syncToken {
-		warnIfTokenSyncFailed(cfg)
+	if clearOAuth {
+		if mgr, mgrErr := cloudauth.DefaultManager(); mgrErr == nil {
+			_ = mgr.RevokeAndDelete(commandContext(cmd))
+		}
+	}
+	if key == "server_url" || syncToken {
+		warnIfAuthReloadFailed(cfg)
 	}
 
 	fmt.Printf("Unset %s; using %s\n", key, displayConfigValue(cfg, key))
@@ -301,7 +320,7 @@ func runConfigGet(cmd *cobra.Command, args []string) error {
 	case "listen_addr":
 		fmt.Println(cfg.ListenAddr)
 	case "token":
-		fmt.Println(maskedToken(cfg.Token))
+		fmt.Println(displayCloudAuthToken(cfg))
 	case "cluster_secret":
 		fmt.Println(maskedToken(cfg.Cluster.Secret))
 	case "cluster_name":
@@ -329,7 +348,10 @@ func runConfigShow(cmd *cobra.Command, args []string) error {
 	fmt.Printf("model_dir:       %s\n", cfg.ModelDir)
 	fmt.Printf("dataset_dir:     %s\n", cfg.DatasetDir)
 	fmt.Printf("listen_addr:     %s\n", cfg.ListenAddr)
-	fmt.Printf("token:           %s\n", maskedToken(cfg.Token))
+	if strings.TrimSpace(cfg.Token) == "" && cloudauth.HasActiveOAuthSession(cfg) {
+		fmt.Printf("auth_mode:       oauth\n")
+	}
+	fmt.Printf("token:           %s\n", displayCloudAuthToken(cfg))
 	fmt.Printf("cluster_secret:  %s\n", maskedToken(cfg.Cluster.Secret))
 	fmt.Printf("cluster_name:    %s\n", cfg.Cluster.Name)
 	return nil
@@ -404,7 +426,7 @@ func displayConfigValue(cfg *config.Config, key string) string {
 	case "ai_gateway_url":
 		return effectiveAIGatewayURL(cfg)
 	case "token":
-		return maskedToken(cfg.Token)
+		return displayCloudAuthToken(cfg)
 	case "cluster_secret":
 		return maskedToken(cfg.Cluster.Secret)
 	case "cluster_name":
@@ -412,4 +434,21 @@ func displayConfigValue(cfg *config.Config, key string) string {
 	default:
 		return ""
 	}
+}
+
+func displayCloudAuthToken(cfg *config.Config) string {
+	if cfg != nil && strings.TrimSpace(cfg.Token) == "" && cloudauth.HasActiveOAuthSession(cfg) {
+		return "(oauth session)"
+	}
+	if cfg == nil {
+		return maskedToken("")
+	}
+	return maskedToken(cfg.Token)
+}
+
+func commandContext(cmd *cobra.Command) context.Context {
+	if cmd != nil && cmd.Context() != nil {
+		return cmd.Context()
+	}
+	return context.Background()
 }

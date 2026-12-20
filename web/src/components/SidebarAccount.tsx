@@ -375,10 +375,16 @@ export function SidebarAccount() {
       if (changingCommunity) {
         await saveCommunitySelection(server, gateway);
       }
-      // Local browsers use the existing state=lite loopback callback. Dynamic
-      // callbacks require a separately registered target on the community.
-      const status = settings.desktop_mode || session?.access_mode === "local"
-        ? await refreshCloudAuth({ force: true })
+      // Local browsers and desktop use loopback mode so the backend can
+      // seamlessly upgrade to OAuth 2.1 PKCE when enabled on the community
+      // server and fall back to legacy state=lite SSO otherwise.
+      const isLocalLoopback =
+        session?.access_mode === "local" ||
+        (session == null &&
+          typeof window !== "undefined" &&
+          ["localhost", "127.0.0.1", "::1", "[::1]"].includes(window.location.hostname));
+      const status = settings.desktop_mode || isLocalLoopback
+        ? await startCloudBrowserLogin({ callback_mode: "loopback" })
         : await startCloudBrowserLogin();
       if (attempt !== loginAttempt.current) {
         tab?.close();

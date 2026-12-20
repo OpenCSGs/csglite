@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/opencsgs/csglite/internal/cloudauth"
 	"github.com/opencsgs/csglite/internal/config"
 	"github.com/opencsgs/csglite/internal/csghub"
 	"github.com/opencsgs/csglite/internal/modelregistry"
@@ -433,5 +434,5 @@ func parseStorageModelID(modelID string) (modelregistry.Source, string, string, 
 
 // Client returns the underlying CSGHub client.
 func (m *Manager) Client() *csghub.Client {
-	return csghub.NewClient(m.cfg.ServerURL, m.cfg.Token)
+	return cloudauth.NewCSGHubClient(m.cfg)
 }

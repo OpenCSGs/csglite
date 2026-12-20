@@ -11,6 +11,7 @@ import {
 } from "../api/client";
 import type { CloudAuthStatus, ImageGenerationJobResponse, ImageRuntimeStatus, ModelInfo } from "../api/client";
 import { ApiInfoDialog } from "../components/ApiInfoDialog";
+import { openCloudConnection } from "../cloudAccount";
 import { locale, t } from "../i18n";
 import { isImageToImageModel, stripDataURL } from "../utils/imageModels";
 import {
@@ -254,11 +255,6 @@ function hasCloudAuth(status: CloudAuthStatus | null | undefined): boolean {
 
 function isCloudAuthErrorMessage(message: string): boolean {
   return /(AUTH-ERR-1|AUTH-ERR-5|login first|inference error 401|Error 401|Cloud login required|login expired|save an API Key|Failed to load OpenCSG built-in API Key|需要登录云端服务|保存 API Key)/i.test(message);
-}
-
-function openExternalURL(url?: string) {
-  if (!url) return;
-  window.open(url, "_blank", "noopener,noreferrer");
 }
 
 function historyGridClass(count: number): string {
@@ -1111,7 +1107,8 @@ export function ImageGeneration() {
               <button
                 type="button"
                 onClick={() => {
-                  openExternalURL(cloudAuth.value?.login_url);
+                  cloudAuthDialogOpen.value = false;
+                  openCloudConnection();
                   pollCloudAuthAfterLogin();
                 }}
                 class="rounded-lg border border-gray-200 px-4 py-2 text-sm text-gray-700 transition-colors hover:bg-gray-50"

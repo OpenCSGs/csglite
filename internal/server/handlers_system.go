@@ -190,6 +190,7 @@ func (s *Server) handleSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 		if serverURL != strings.TrimSpace(s.cfg.ServerURL) {
 			s.cloudLoginRevision++
 			clear(s.cloudLoginAttempts)
+			s.clearPendingOAuthAttemptsLocked()
 			s.cfg.Token = ""
 			s.cfg.OpenCSGAPIKey = ""
 			cloudTokenUpdated = true
@@ -286,6 +287,9 @@ func (s *Server) handleSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 		if err := config.Save(s.cfg); err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to save config: "+err.Error())
 			return
+		}
+		if serverURLUpdated {
+			s.revokeAndClearOAuthBestEffort(r.Context())
 		}
 		s.applyRuntimeSettingsUpdate(serverURLUpdated, aiGatewayURLUpdated, cloudTokenUpdated)
 		if registrySettingsUpdated {

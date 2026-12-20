@@ -5,8 +5,8 @@ import (
 	"os"
 	"text/tabwriter"
 
+	"github.com/opencsgs/csglite/internal/cloudauth"
 	"github.com/opencsgs/csglite/internal/config"
-	"github.com/opencsgs/csglite/internal/csghub"
 	"github.com/spf13/cobra"
 )
 
@@ -26,7 +26,7 @@ func runSearch(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("loading config: %w", err)
 	}
 
-	client := csghub.NewClient(cfg.ServerURL, cfg.Token)
+	client := cloudauth.NewCSGHubClient(cfg)
 	models, total, err := client.SearchModels(cmd.Context(), args[0], 1, 20)
 	if err != nil {
 		return fmt.Errorf("search failed: %w", err)

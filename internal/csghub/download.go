@@ -178,26 +178,41 @@ func verifySHA256(path, expected string) error {
 	return nil
 }
 
-// tryResolveURL attempts a HEAD request on the /resolve/ endpoint.
+// tryResolveURL attempts a GET request on the /resolve/ endpoint.
 // Returns the final URL (after redirects) on success.
 func (c *Client) tryResolveURL(ctx context.Context, resolveURL string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, resolveURL, nil)
+	tok, err := c.resolveToken(ctx, "")
 	if err != nil {
 		return "", err
 	}
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
-	}
-
 	client := &http.Client{
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 		Timeout: 0,
 	}
-	resp, err := client.Do(req)
+	doReq := func(token string) (*http.Response, error) {
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, resolveURL, nil)
+		if reqErr != nil {
+			return nil, reqErr
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		return client.Do(req)
+	}
+	resp, err := doReq(tok)
 	if err != nil {
 		return "", err
+	}
+	if resp.StatusCode == http.StatusUnauthorized && c.tokenProvider != nil && tok != "" && ctx.Err() == nil {
+		if next, refreshErr := c.tokenProvider(ctx, tok); refreshErr == nil && next != "" && next != tok {
+			resp.Body.Close()
+			resp, err = doReq(next)
+			if err != nil {
+				return "", err
+			}
+		}
 	}
 	resp.Body.Close()
 
@@ -222,18 +237,34 @@ func (c *Client) resolveLFSBatchURL(ctx context.Context, repoType, namespace, na
 	}
 	payload, _ := json.Marshal(body)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, batchURL, bytes.NewReader(payload))
+	tok, err := c.resolveToken(ctx, "")
 	if err != nil {
-		return "", fmt.Errorf("creating LFS batch request: %w", err)
+		return "", fmt.Errorf("resolving credentials for LFS batch: %w", err)
 	}
-	req.Header.Set("Content-Type", "application/vnd.git-lfs+json")
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
+	doReq := func(token string) (*http.Response, error) {
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, batchURL, bytes.NewReader(payload))
+		if reqErr != nil {
+			return nil, fmt.Errorf("creating LFS batch request: %w", reqErr)
+		}
+		req.Header.Set("Content-Type", "application/vnd.git-lfs+json")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		return c.httpClient.Do(req)
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := doReq(tok)
 	if err != nil {
 		return "", fmt.Errorf("LFS batch request: %w", err)
+	}
+	if resp.StatusCode == http.StatusUnauthorized && c.tokenProvider != nil && tok != "" && ctx.Err() == nil {
+		if next, refreshErr := c.tokenProvider(ctx, tok); refreshErr == nil && next != "" && next != tok {
+			resp.Body.Close()
+			resp, err = doReq(next)
+			if err != nil {
+				return "", fmt.Errorf("LFS batch request: %w", err)
+			}
+		}
 	}
 	defer resp.Body.Close()
 
@@ -359,16 +390,11 @@ func (c *Client) downloadRawFile(ctx context.Context, repoType, namespace, name,
 		return err
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return fmt.Errorf("raw download failed: %w", err)
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("raw download failed %d: %s", resp.StatusCode, string(body))
-	}
 
 	var result struct {
 		Msg  string `json:"msg"`

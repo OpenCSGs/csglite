@@ -31,7 +31,7 @@ import {
   type AIAppRuntimeState,
 } from "../data/aiApps";
 import { locale, t, type Locale } from "../i18n";
-import { cloudAuth as sharedCloudAuth, refreshCloudAuth } from "../cloudAccount";
+import { cloudAuth as sharedCloudAuth, openCloudConnection, refreshCloudAuth } from "../cloudAccount";
 import {
   formatModelOptionLabel,
   loadModelOptions,
@@ -71,11 +71,6 @@ const providersChangedEvent = "csghub:providers-changed";
 
 function hasCloudAuth(status: CloudAuthStatus | null | undefined): boolean {
   return Boolean(status?.authenticated || status?.has_api_key);
-}
-
-function openExternalURL(url?: string) {
-  if (!url) return;
-  window.open(url, "_blank", "noopener,noreferrer");
 }
 
 const filteredApps = computed(() => {
@@ -1663,7 +1658,8 @@ function LiveLogsDrawer({
             <div class="mt-5 flex flex-wrap gap-2">
               <button
                 onClick={() => {
-                  openExternalURL(cloudAuth?.login_url);
+                  setShowCloudAuthDialog(false);
+                  openCloudConnection();
                   pollCloudAuthAfterLogin();
                 }}
                 class="rounded-lg border border-gray-200 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 transition-colors"

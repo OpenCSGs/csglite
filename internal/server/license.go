@@ -78,8 +78,12 @@ func isClusterSecretPath(path string) bool {
 // the user happens to have open. Those pages reach the local API through the
 // browser, which is why the wildcard CORS header is withheld here and the
 // origin is checked.
+func isCloudAuthControlPath(path string) bool {
+	return path == "/api/cloud/auth/login" || path == "/api/cloud/auth/reload"
+}
+
 func isSensitiveLocalPath(path string) bool {
-	return isLicenseManagementPath(path) || isClusterManagementPath(path)
+	return isLicenseManagementPath(path) || isClusterManagementPath(path) || isCloudAuthControlPath(path)
 }
 
 // requestIsCrossOrigin reports whether a browser sent this request from
@@ -96,10 +100,11 @@ func requestIsCrossOrigin(r *http.Request) bool {
 	return !strings.EqualFold(parsed.Host, r.Host)
 }
 
-// sensitiveOriginGuard refuses the license and cluster routes to pages served
-// from another origin, so a site the user happens to visit cannot read the
-// customer name and license ID out of the local API, delete the installed
-// license, or read the token that admits a machine to the cluster.
+// sensitiveOriginGuard refuses the license, cluster, and cloud-auth control
+// routes to pages served from another origin, so a site the user happens to
+// visit cannot read the customer name and license ID out of the local API,
+// delete the installed license, read the token that admits a machine to the
+// cluster, or trigger/inspect local cloud OAuth sessions.
 func sensitiveOriginGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if requestIsCrossOrigin(r) {
@@ -109,6 +114,9 @@ func sensitiveOriginGuard(next http.Handler) http.Handler {
 				return
 			case isClusterManagementPath(r.URL.Path):
 				writeError(w, http.StatusForbidden, "cluster endpoints are not available to cross-origin callers")
+				return
+			case isCloudAuthControlPath(r.URL.Path):
+				writeError(w, http.StatusForbidden, "cloud auth endpoints are not available to cross-origin callers")
 				return
 			}
 		}

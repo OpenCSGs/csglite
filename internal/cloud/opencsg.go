@@ -26,10 +26,12 @@ const (
 )
 
 type Service struct {
-	baseURL     string
-	accessToken string
-	client      *http.Client
-	ttl         time.Duration
+	baseURL                string
+	accessToken            string
+	tokenProvider          func(ctx context.Context, rejected string) (string, error)
+	inferenceTokenProvider func(ctx context.Context, rejected string) (string, error)
+	client                 *http.Client
+	ttl                    time.Duration
 
 	mu       sync.RWMutex
 	cached   []api.ModelInfo
@@ -164,6 +166,30 @@ func (s *Service) SetAccessToken(token string) {
 	s.mu.Unlock()
 }
 
+func (s *Service) SetTokenProvider(provider func(ctx context.Context, rejected string) (string, error)) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.tokenProvider = provider
+	s.cached = nil
+	s.limits = nil
+	s.cachedAt = time.Time{}
+	s.mu.Unlock()
+}
+
+// SetInferenceTokenProvider registers an optional provider used for 401 refresh
+// retries on cloud inference endpoints (such as /v1/systemone) so manually
+// configured API keys are never silently overridden by an OAuth session.
+func (s *Service) SetInferenceTokenProvider(provider func(ctx context.Context, rejected string) (string, error)) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.inferenceTokenProvider = provider
+	s.mu.Unlock()
+}
+
 func (s *Service) SetBaseURL(baseURL string) {
 	if s == nil {
 		return
@@ -246,25 +272,38 @@ func (s *Service) ReportClientEvents(ctx context.Context, events []ClientEvent) 
 		return fmt.Errorf("encoding client events: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.BaseURL()+"/events", bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("creating client events request: %w", err)
-	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Content-Type", "application/json")
-	if token := s.currentAccessToken(); token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
+	token := s.resolveAccessToken(ctx, "")
+	send := func(bearer string) (*http.Response, error) {
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, s.BaseURL()+"/events", bytes.NewReader(body))
+		if reqErr != nil {
+			return nil, fmt.Errorf("creating client events request: %w", reqErr)
+		}
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("Content-Type", "application/json")
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		return s.client.Do(req)
 	}
 
-	resp, err := s.client.Do(req)
+	resp, err := send(token)
 	if err != nil {
 		return fmt.Errorf("reporting client events: %w", err)
+	}
+	if resp.StatusCode == http.StatusUnauthorized && token != "" && ctx.Err() == nil {
+		if refreshed := s.resolveAccessToken(ctx, token); refreshed != "" && refreshed != token {
+			_ = resp.Body.Close()
+			resp, err = send(refreshed)
+			if err != nil {
+				return fmt.Errorf("reporting client events: %w", err)
+			}
+		}
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("client events returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("client events returned %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
 	return nil
 }
@@ -280,8 +319,13 @@ func (s *Service) cachedModels() ([]api.ModelInfo, bool) {
 
 func (s *Service) refresh(ctx context.Context) ([]api.ModelInfo, error) {
 	baseURL := s.BaseURL()
-	token := s.currentAccessToken()
+	token := s.resolveAccessToken(ctx, "")
 	models, limits, err := fetchCloudModels(ctx, s.client, baseURL, token)
+	if err != nil && token != "" && isUnauthorizedStatus(err) {
+		if refreshed := s.resolveAccessToken(ctx, token); refreshed != "" && refreshed != token {
+			models, limits, err = fetchCloudModels(ctx, s.client, baseURL, refreshed)
+		}
+	}
 	if err != nil && token != "" && isUnauthorizedStatus(err) {
 		models, limits, err = fetchCloudModels(ctx, s.client, baseURL, "")
 	}
@@ -378,13 +422,45 @@ func fetchCloudModelPage(ctx context.Context, client *http.Client, baseURL, toke
 	return payload, nil
 }
 
-func (s *Service) currentAccessToken() string {
+func (s *Service) resolveInferenceRetryToken(ctx context.Context, rejected string) string {
+	if s == nil || strings.TrimSpace(rejected) == "" {
+		return ""
+	}
+	s.mu.RLock()
+	provider := s.inferenceTokenProvider
+	if provider == nil {
+		provider = s.tokenProvider
+	}
+	s.mu.RUnlock()
+	if provider == nil {
+		return ""
+	}
+	tok, err := provider(ctx, rejected)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(tok)
+}
+
+func (s *Service) resolveAccessToken(ctx context.Context, rejected string) string {
 	if s == nil {
 		return ""
 	}
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.accessToken
+	provider := s.tokenProvider
+	staticToken := s.accessToken
+	s.mu.RUnlock()
+	if provider != nil {
+		tok, err := provider(ctx, rejected)
+		if err == nil {
+			return strings.TrimSpace(tok)
+		}
+		return ""
+	}
+	if rejected != "" {
+		return ""
+	}
+	return staticToken
 }
 
 func modelInfoFromRemote(item remoteModel) (api.ModelInfo, bool) {

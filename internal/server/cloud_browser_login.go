@@ -3,7 +3,9 @@ package server
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -38,17 +40,75 @@ func browserLoginStateCookie(r *http.Request, value string, maxAge int) *http.Co
 	return &http.Cookie{Name: browserLoginCookie, Value: value, Path: browserLoginCallback, MaxAge: maxAge, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode}
 }
 
+type cloudBrowserLoginRequest struct {
+	CallbackMode string `json:"callback_mode,omitempty"`
+}
+
 // Both local and remote browsers carry their own callback URL in OAuth state,
 // as Scion does. The portal's registered Casdoor redirect_uri stays unchanged.
+// For Desktop and loopback UI callers, CSGLite probes whether the target
+// CSGHub server has OAuth 2.1 enabled for csglite and seamlessly upgrades to
+// OAuth 2.1 + PKCE S256 while preserving legacy Casdoor fallback.
 func (s *Server) handleCloudBrowserLogin(w http.ResponseWriter, r *http.Request) {
+	var loginReq cloudBrowserLoginRequest
+	if r.Body != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&loginReq); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, 400, "invalid request body")
+			return
+		}
+	}
+
+	s.cloudLoginMu.Lock()
+	platform, revision := s.cfg.ServerURL, s.cloudLoginRevision
+	s.cloudLoginMu.Unlock()
+
+	callbackMode := strings.ToLower(strings.TrimSpace(loginReq.CallbackMode))
+	if callbackMode != "" && callbackMode != "loopback" {
+		writeError(w, http.StatusBadRequest, "unsupported callback_mode")
+		return
+	}
+	if callbackMode == "loopback" && !s.cfg.DesktopMode && (!isLoopbackRequest(r) || requestIsCrossOrigin(r)) {
+		writeError(w, http.StatusForbidden, "loopback login callback is limited to local same-origin requests")
+		return
+	}
+	if s.cfg.DesktopMode || callbackMode == "loopback" {
+		if portalURL, ready, err := s.startOAuthLoopbackLogin(r.Context(), platform, revision); err != nil {
+			status := http.StatusInternalServerError
+			if strings.Contains(err.Error(), "community changed") {
+				status = http.StatusConflict
+			} else if strings.Contains(err.Error(), "too many") {
+				status = http.StatusTooManyRequests
+			}
+			writeError(w, status, err.Error())
+			return
+		} else if ready {
+			w.Header().Set("Cache-Control", "no-store")
+			writeJSON(w, http.StatusOK, map[string]string{
+				"login_url": portalURL,
+				"auth_mode": "oauth",
+			})
+			return
+		}
+		// Seamless legacy fallback when server OAuth is not deployed or client
+		// is not yet registered/enabled.
+		legacyURL := communityLoginURLForServer(r.Context(), platform)
+		if strings.TrimSpace(legacyURL) == "" {
+			writeError(w, 502, "community browser login is unavailable")
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, map[string]string{
+			"login_url": legacyURL,
+			"auth_mode": "token",
+		})
+		return
+	}
+
 	origin, ok := browserLoginOrigin(r)
 	if !ok {
 		writeError(w, 400, "invalid browser origin")
 		return
 	}
-	s.cloudLoginMu.Lock()
-	platform, revision := s.cfg.ServerURL, s.cloudLoginRevision
-	s.cloudLoginMu.Unlock()
 	authorize, err := url.Parse(communityLoginURLForServer(r.Context(), platform))
 	if err != nil || authorize.Host == "" || authorize.Query().Get("client_id") == "" {
 		writeError(w, 502, "community browser login is unavailable")
@@ -88,7 +148,7 @@ func (s *Server) handleCloudBrowserLogin(w http.ResponseWriter, r *http.Request)
 	authorize.RawQuery = query.Encode()
 	http.SetCookie(w, browserLoginStateCookie(r, nonce, 600))
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 200, map[string]string{"login_url": authorize.String()})
+	writeJSON(w, 200, map[string]string{"login_url": authorize.String(), "auth_mode": "token"})
 }
 
 // This is the only unauthenticated management callback. The initiating

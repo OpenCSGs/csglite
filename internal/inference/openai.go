@@ -35,7 +35,14 @@ type openAIEngine struct {
 }
 
 func NewOpenAIEngine(baseURL, modelName, token string) Engine {
+	return NewOpenAIEngineWithHTTPClient(baseURL, modelName, token, nil)
+}
+
+func NewOpenAIEngineWithHTTPClient(baseURL, modelName, token string, client *http.Client) Engine {
 	baseURL = strings.TrimRight(baseURL, "/")
+	if client == nil {
+		client = &http.Client{Timeout: 0}
+	}
 	return &openAIEngine{
 		baseURL:                baseURL,
 		chatCompletionsURL:     openAIChatCompletionsURL(baseURL),
@@ -45,7 +52,7 @@ func NewOpenAIEngine(baseURL, modelName, token string) Engine {
 		token:                  strings.TrimSpace(token),
 		disableThinking:        true,
 		extendedSamplingParams: true,
-		client:                 &http.Client{Timeout: 0},
+		client:                 client,
 	}
 }
 

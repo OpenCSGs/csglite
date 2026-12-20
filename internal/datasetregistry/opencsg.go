@@ -15,10 +15,20 @@ type openCSGRegistry struct {
 }
 
 func NewOpenCSG(baseURL, token string) Registry {
-	client := csghub.NewClient(baseURL, token)
+	return NewOpenCSGWithClient(csghub.NewClient(baseURL, token), token)
+}
+
+func NewOpenCSGWithClient(client *csghub.Client, token string) Registry {
 	return &openCSGRegistry{
 		client: client,
 		http:   artifactregistry.NewClient(client.BaseURL(), token, artifactregistry.DefaultUserAgent),
+	}
+}
+
+func NewOpenCSGWithTokenProvider(client *csghub.Client, provider csghub.TokenProvider) Registry {
+	return &openCSGRegistry{
+		client: client,
+		http:   artifactregistry.NewClientWithTokenProvider(client.BaseURL(), provider, artifactregistry.DefaultUserAgent),
 	}
 }
 

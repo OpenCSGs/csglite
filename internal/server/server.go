@@ -25,6 +25,7 @@ import (
 	"github.com/opencsgs/csglite/internal/asr"
 	"github.com/opencsgs/csglite/internal/chathistory"
 	"github.com/opencsgs/csglite/internal/cloud"
+	"github.com/opencsgs/csglite/internal/cloudauth"
 	"github.com/opencsgs/csglite/internal/config"
 	"github.com/opencsgs/csglite/internal/convert"
 	"github.com/opencsgs/csglite/internal/dataset"
@@ -197,6 +198,8 @@ type Server struct {
 	sourceSwitches   *apps.SourceSwitchManager
 	appShells        *aiAppShellManager
 	cloud            *cloud.Service
+	cloudAuth        *cloudauth.Manager
+	oauthHTTPClient  *http.Client
 	license          *license.Manager
 	storageRoot      string // fallback device id and activation state live here
 	http             *http.Server
@@ -206,12 +209,14 @@ type Server struct {
 
 	// licenseCloudMu guards the short-lived cache of the customer's cloud
 	// license state, so the Settings page does not call the hub on every poll.
-	licenseCloudMu     sync.Mutex
-	licenseCloudCache  map[string]licenseCloudCacheEntry
-	licenseDeviceCache *licenseDeviceUsageCache
-	cloudLoginMu       sync.Mutex
-	cloudLoginAttempts map[string]browserLoginAttempt
-	cloudLoginRevision uint64
+	licenseCloudMu        sync.Mutex
+	licenseCloudCache     map[string]licenseCloudCacheEntry
+	licenseDeviceCache    *licenseDeviceUsageCache
+	cloudLoginMu          sync.Mutex
+	cloudLoginAttempts    map[string]browserLoginAttempt
+	oauthAttempts         map[string]*pendingOAuthAttempt
+	authCallbackBoundAddr string
+	cloudLoginRevision    uint64
 	// cloudAPIKeyMu serializes on-demand API key provisioning when the hub only
 	// exposes a masked built-in key. Always acquire cloudAPIKeyMu before
 	// cloudLoginMu if both are needed.
@@ -329,12 +334,16 @@ func New(cfg *config.Config, version string) *Server {
 	SetupLogging(logBuf)
 
 	cloudSvc := cloud.NewService(resolveCloudURL(cfg))
-	cloudSvc.SetAccessToken(cfg.Token)
 	storageRoot := cfg.StorageDir()
 	if storageRoot == "" {
 		if defaultRoot, err := config.DefaultStorageDir(); err == nil {
 			storageRoot = defaultRoot
 		}
+	}
+
+	var cloudAuthMgr *cloudauth.Manager
+	if appHome, err := config.AppHome(); err == nil {
+		cloudAuthMgr = cloudauth.NewManager(config.NewOAuthStore(appHome), nil)
 	}
 
 	s := &Server{
@@ -347,6 +356,7 @@ func New(cfg *config.Config, version string) *Server {
 		appManager:        apps.NewManager(cfg),
 		sourceSwitches:    apps.NewSourceSwitchManager(storageRoot),
 		cloud:             cloudSvc,
+		cloudAuth:         cloudAuthMgr,
 		engines:           make(map[string]*managedEngine),
 		loading:           make(map[string]*engineLoadState),
 		loadCancels:       make(map[string]context.CancelFunc),
@@ -371,6 +381,15 @@ func New(cfg *config.Config, version string) *Server {
 		logBuf:            logBuf,
 	}
 	s.appShells = newAIAppShellManager()
+	cloudSvc.SetTokenProvider(func(ctx context.Context, rejected string) (string, error) {
+		return s.cloudBearerToken(ctx, rejected)
+	})
+	cloudSvc.SetInferenceTokenProvider(func(ctx context.Context, rejected string) (string, error) {
+		return s.cloudInferenceRetryToken(ctx, rejected)
+	})
+	if s.cloudAuth != nil {
+		s.cloudAuth.SetOnSessionExpired(s.refreshCloudCredentials)
+	}
 	// Probe SGLang once in the background. Node status and the runtime
 	// capability endpoint must never wait for the PyTorch import.
 	inference.StartSGLangRuntimeProbeWithRoot(storageRoot)
@@ -483,6 +502,9 @@ func (s *Server) Run(ctx context.Context) error {
 		log.Printf("cloud auth callback listener unavailable on %s: %v", s.authCallbackAddr(), err)
 	} else {
 		defer authCallbackListener.Close()
+		s.cloudLoginMu.Lock()
+		s.authCallbackBoundAddr = authCallbackListener.Addr().String()
+		s.cloudLoginMu.Unlock()
 		s.authCallbackHTTP = &http.Server{
 			Handler:           s.authCallbackRoutes(),
 			ReadHeaderTimeout: 30 * time.Second,
@@ -588,6 +610,9 @@ func displayServerAddr(boundAddr string) string {
 }
 
 func (s *Server) shutdownHTTPServers(ctx context.Context) error {
+	s.cloudLoginMu.Lock()
+	s.clearPendingOAuthAttemptsLocked()
+	s.cloudLoginMu.Unlock()
 	var externalErr error
 	if s.externalHTTP != nil {
 		externalErr = s.externalHTTP.Shutdown(ctx)

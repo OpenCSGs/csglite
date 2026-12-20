@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -9,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/opencsgs/csglite/internal/cloudauth"
 	"github.com/opencsgs/csglite/internal/config"
 	"github.com/spf13/cobra"
 )
@@ -110,6 +112,9 @@ func runUninstall(skipConfirm, removeAll bool) error {
 	}
 
 	if removeAll {
+		if mgr, mgrErr := cloudauth.DefaultManager(); mgrErr == nil {
+			_ = mgr.RevokeAndDelete(context.Background())
+		}
 		if info, err := os.Stat(appHome); err == nil && info.IsDir() {
 			if err := os.RemoveAll(appHome); err != nil {
 				errors = append(errors, fmt.Sprintf("remove %s: %v", appHome, err))

@@ -345,7 +345,57 @@ func (h edgeHost) modelActiveRequests() map[string]int {
 }
 
 func (h edgeHost) Cloud() (string, string) {
-	return resolveCloudURL(h.s.cfg), strings.TrimSpace(h.s.cfg.Token)
+	_, token, _, _ := h.s.cloudCredentialsSnapshot()
+	gatewayURL := resolveCloudURL(h.s.cfg)
+	if token != "" {
+		return gatewayURL, token
+	}
+	if session, ok := h.s.activeOAuthSession(); ok && session != nil {
+		return gatewayURL, session.AccessToken
+	}
+	return gatewayURL, ""
+}
+
+func (h edgeHost) CloudAuth(ctx context.Context, rejectedToken string) (gatewayURL, token, accountID string, err error) {
+	serverURL, pat, _, _ := h.s.cloudCredentialsSnapshot()
+	gatewayURL = resolveCloudURL(h.s.cfg)
+	if pat != "" {
+		if strings.TrimSpace(rejectedToken) != "" {
+			return gatewayURL, "", "", nil
+		}
+		return gatewayURL, pat, "", nil
+	}
+	if h.s.cloudAuth == nil {
+		return gatewayURL, "", "", nil
+	}
+	session, ok, err := h.s.cloudAuth.ValidSession(ctx, serverURL, "", rejectedToken)
+	if err != nil || !ok || session == nil {
+		return gatewayURL, "", "", err
+	}
+	if uuid := strings.TrimSpace(session.UserUUID); uuid != "" {
+		accountID = "oauth:" + uuid
+	} else {
+		accountID = "oauth:" + session.ID
+	}
+	return gatewayURL, session.AccessToken, accountID, nil
+}
+
+func (h edgeHost) CloudIdentity() (gatewayURL, accountID string) {
+	_, pat, _, _ := h.s.cloudCredentialsSnapshot()
+	gatewayURL = resolveCloudURL(h.s.cfg)
+	if pat != "" {
+		// Return empty accountID in PAT mode so ee/edge continues using its
+		// legacy accountFingerprint(pat) key for existing edge.json entries.
+		return gatewayURL, ""
+	}
+	session, ok := h.s.activeOAuthSession()
+	if !ok || session == nil {
+		return gatewayURL, ""
+	}
+	if uuid := strings.TrimSpace(session.UserUUID); uuid != "" {
+		return gatewayURL, "oauth:" + uuid
+	}
+	return gatewayURL, "oauth:" + session.ID
 }
 
 func (h edgeHost) Version() string { return h.s.version }

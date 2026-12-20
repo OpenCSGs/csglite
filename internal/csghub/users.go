@@ -98,7 +98,11 @@ func (c *Client) GetUser(ctx context.Context, username string) (*User, error) {
 // legacy anonymous /api/v1/token/{token} lookup only when a server does not
 // implement whoami-v2.
 func (c *Client) GetCurrentUser(ctx context.Context) (*User, error) {
-	tokenValue := strings.TrimSpace(c.token)
+	tokenValue, err := c.resolveToken(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	tokenValue = strings.TrimSpace(tokenValue)
 	if tokenValue == "" {
 		return nil, fmt.Errorf("missing access token")
 	}
@@ -106,7 +110,7 @@ func (c *Client) GetCurrentUser(ctx context.Context) (*User, error) {
 	username, err := c.whoami(ctx)
 	var fallbackUUID string
 	if err != nil {
-		if !isWhoamiUnsupported(err) {
+		if !isWhoamiUnsupported(err) || c.tokenProvider != nil {
 			return nil, err
 		}
 		detail, detailErr := c.GetTokenDetail(ctx, tokenValue)

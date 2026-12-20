@@ -8,14 +8,21 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
+// TokenProvider resolves a Bearer credential for outbound CSGHub requests.
+// When rejectedToken is non-empty, the provider may refresh an expired OAuth
+// access token if no other caller has already rotated past rejectedToken.
+type TokenProvider func(ctx context.Context, rejectedToken string) (string, error)
+
 // Client communicates with the CSGHub platform API.
 type Client struct {
-	baseURL    string
-	token      string
-	httpClient *http.Client
+	baseURL       string
+	token         string
+	tokenProvider TokenProvider
+	httpClient    *http.Client
 }
 
 // NewClient creates a new CSGHub API client.
@@ -30,6 +37,27 @@ func NewClient(baseURL, token string) *Client {
 			Timeout: 30 * time.Second,
 		},
 	}
+}
+
+// NewClientWithTokenProvider creates a CSGHub API client that resolves fresh
+// Bearer credentials dynamically and retries once on HTTP 401.
+func NewClientWithTokenProvider(baseURL string, provider TokenProvider) *Client {
+	c := NewClient(baseURL, "")
+	c.tokenProvider = provider
+	return c
+}
+
+func (c *Client) resolveToken(ctx context.Context, rejected string) (string, error) {
+	if c == nil {
+		return "", nil
+	}
+	if c.tokenProvider != nil {
+		return c.tokenProvider(ctx, rejected)
+	}
+	if rejected != "" {
+		return "", nil
+	}
+	return c.token, nil
 }
 
 func (c *Client) newRequest(ctx context.Context, method, rawPath string, body io.Reader) (*http.Request, error) {
@@ -47,8 +75,12 @@ func (c *Client) newRequest(ctx context.Context, method, rawPath string, body io
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
+	tok, err := c.resolveToken(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	return req, nil
 }
@@ -57,6 +89,26 @@ func (c *Client) do(req *http.Request) (*http.Response, error) {
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("request failed: %w", err)
+	}
+	if resp.StatusCode == http.StatusUnauthorized && c.tokenProvider != nil && req.Context().Err() == nil && (req.Body == nil || req.GetBody != nil) {
+		if rejected, ok := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer "); ok && rejected != "" {
+			if next, refreshErr := c.tokenProvider(req.Context(), rejected); refreshErr == nil && next != "" && next != rejected {
+				_ = resp.Body.Close()
+				retry := req.Clone(req.Context())
+				if req.GetBody != nil {
+					body, bodyErr := req.GetBody()
+					if bodyErr != nil {
+						return nil, fmt.Errorf("replaying request body: %w", bodyErr)
+					}
+					retry.Body = body
+				}
+				retry.Header.Set("Authorization", "Bearer "+next)
+				resp, err = c.httpClient.Do(retry)
+				if err != nil {
+					return nil, fmt.Errorf("request failed: %w", err)
+				}
+			}
+		}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		defer resp.Body.Close()

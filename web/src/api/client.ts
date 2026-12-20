@@ -553,8 +553,19 @@ export function getLicenseDeviceUsage(): Promise<LicenseDeviceUsage> {
   return fetchJSON<LicenseDeviceUsage>("/api/license/usage");
 }
 
-export function startCloudBrowserLogin(): Promise<{login_url: string}> {
-  return fetchJSON<{login_url: string}>("/api/cloud/auth/login", {method: "POST"});
+export function startCloudBrowserLogin(
+  options?: { callback_mode?: "loopback" },
+): Promise<{ login_url: string; auth_mode?: string }> {
+  const hasBody = Boolean(options?.callback_mode);
+  return fetchJSON<{ login_url: string; auth_mode?: string }>("/api/cloud/auth/login", {
+    method: "POST",
+    ...(hasBody
+      ? {
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(options),
+        }
+      : {}),
+  });
 }
 
 export interface LicenseVerifyResponse {
@@ -1155,7 +1166,7 @@ export interface CloudAuthStatus {
   access_token_url: string;
   recharge_url?: string;
   has_api_key: boolean;
-  api_key_source?: "manual" | "builtin" | string;
+  api_key_source?: "manual" | "builtin" | "oauth" | string;
   api_key_prefix?: string;
   api_key_error?: string;
   user?: CloudAuthUser | null;

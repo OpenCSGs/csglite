@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/opencsgs/csglite/internal/apps"
+	"github.com/opencsgs/csglite/internal/cloudauth"
 	"github.com/opencsgs/csglite/internal/config"
 	"github.com/opencsgs/csglite/pkg/api"
 	"github.com/spf13/cobra"
@@ -219,9 +220,9 @@ func hasUsableCloudCredential(serverURL string, cfg *config.Config) bool {
 			}
 		}
 	}
-	// A manually configured API Key is still a usable fallback if an older
-	// local server does not expose the cloud-auth status endpoint.
-	return cfg != nil && strings.TrimSpace(cfg.OpenCSGAPIKey) != ""
+	// A manually configured API Key or active OAuth session is still a usable
+	// fallback if an older local server does not expose the cloud-auth status endpoint.
+	return cfg != nil && (strings.TrimSpace(cfg.OpenCSGAPIKey) != "" || cloudauth.HasActiveOAuthSession(cfg))
 }
 
 func launchProviderScopedBaseURL(serverURL, source string) (string, error) {

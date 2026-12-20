@@ -81,12 +81,12 @@ func (s *Server) handleLocalDatasetPublish(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "public dataset upload requires explicit confirmation")
 		return
 	}
-	serverURL, token, _, _ := s.cloudCredentialsSnapshot()
-	if token == "" {
+	_, token, _, _ := s.cloudCredentialsSnapshot()
+	if token == "" && !s.hasActiveOAuthSession() {
 		writeError(w, http.StatusUnauthorized, "sign in to CSGHub before uploading a dataset")
 		return
 	}
-	client := csghub.NewClient(serverURL, token)
+	client := s.newCSGHubClient()
 	user, err := client.GetCurrentUser(r.Context())
 	if err != nil || user == nil {
 		writeError(w, http.StatusUnauthorized, "failed to resolve the current CSGHub user")

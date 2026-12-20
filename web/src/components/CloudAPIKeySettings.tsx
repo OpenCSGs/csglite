@@ -8,6 +8,7 @@ export function CloudAPIKeySettings() {
   const [error, setError] = useState("");
   const auth = cloudAuth.value;
   const manual = auth?.has_api_key && auth.api_key_source === "manual";
+  const oauth = auth?.has_api_key && auth.api_key_source === "oauth";
   const provider = communitySettings.value?.cloud_provider_name || communityName();
 
   async function save(value: string | null) {
@@ -29,7 +30,16 @@ export function CloudAPIKeySettings() {
     <form class="space-y-4 p-6" onSubmit={(event) => { event.preventDefault(); void save(key); }}>
       <p class="text-sm text-gray-500">{t("settings.cloudAPIKeyDesc", provider)}</p>
       <p role="status" class="rounded-lg bg-gray-50 p-3 text-sm text-gray-700">
-        {t(auth?.has_api_key ? manual ? "settings.cloudAPIKeyManualStatus" : "settings.cloudAPIKeyBuiltinStatus" : "settings.cloudAPIKeyMissingStatus", auth?.api_key_prefix ? ` (${auth.api_key_prefix})` : "")}
+        {t(
+          auth?.has_api_key
+            ? manual
+              ? "settings.cloudAPIKeyManualStatus"
+              : oauth
+                ? "settings.cloudAPIKeyOAuthStatus"
+                : "settings.cloudAPIKeyBuiltinStatus"
+            : "settings.cloudAPIKeyMissingStatus",
+          auth?.api_key_prefix ? ` (${auth.api_key_prefix})` : "",
+        )}
       </p>
       <label class="block text-sm font-medium text-gray-700">
         {t("chat.cloudApiKeyLabel")}

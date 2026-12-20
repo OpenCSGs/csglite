@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/opencsgs/csglite/ee/cluster"
+	"github.com/opencsgs/csglite/internal/csghub"
 	"github.com/opencsgs/csglite/internal/ctxcompress"
 )
 
@@ -142,6 +143,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/cloud/auth", s.handleCloudAuthStatus)
 	mux.HandleFunc("POST /api/cloud/auth/login", s.handleCloudBrowserLogin)
 	mux.HandleFunc("GET /api/cloud/auth/callback", s.handleCloudBrowserCallback)
+	mux.HandleFunc("POST /api/cloud/auth/reload", s.handleCloudAuthReload)
 	mux.HandleFunc("GET /api/cloud/balance", s.handleCloudAccountBalance)
 	mux.HandleFunc("POST /api/cloud/auth/token", s.handleCloudAuthTokenSave)
 	mux.HandleFunc("DELETE /api/cloud/auth/token", s.handleCloudAuthTokenDelete)
@@ -311,6 +313,7 @@ func (s *Server) externalAPIRoutes() http.Handler {
 func (s *Server) authCallbackRoutes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/cloud/auth/callback", s.handleCloudAuthCallback)
+	mux.HandleFunc("GET "+csghub.OAuthCallbackPath, s.handleOAuthCallback)
 	return mux
 }
 
