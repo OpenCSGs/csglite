@@ -50,8 +50,8 @@ func recentChatContextForRouting(messages []api.Message, maxTurns int) string {
 		if text == "" {
 			continue
 		}
-		if len(text) > 200 {
-			text = text[:200] + "…"
+		if runes := []rune(text); len(runes) > 200 {
+			text = string(runes[:200]) + "…"
 		}
 		parts = append([]string{fmt.Sprintf("%s: %s", role, text)}, parts...)
 	}

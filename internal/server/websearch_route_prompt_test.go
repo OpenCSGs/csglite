@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/opencsgs/csglite/pkg/api"
 )
@@ -45,5 +46,29 @@ func TestRecentChatContextForRouting(t *testing.T) {
 	}, 2)
 	if !strings.Contains(ctx, "assistant: second") || !strings.Contains(ctx, "user: third") || strings.Contains(ctx, "first") {
 		t.Fatalf("context = %q", ctx)
+	}
+}
+
+func TestRecentChatContextForRoutingTruncatesUTF8ByRune(t *testing.T) {
+	longCJK := strings.Repeat("中", 210)
+	shortCJK := strings.Repeat("中", 100) // 300 bytes, 100 runes
+
+	ctxLong := recentChatContextForRouting([]api.Message{
+		{Role: "user", Content: longCJK},
+	}, 1)
+	if !utf8.ValidString(ctxLong) {
+		t.Fatalf("truncated context is not valid UTF-8: %q", ctxLong)
+	}
+	wantLong := "user: " + strings.Repeat("中", 200) + "…"
+	if ctxLong != wantLong {
+		t.Fatalf("long CJK context = %q, want %q", ctxLong, wantLong)
+	}
+
+	ctxShort := recentChatContextForRouting([]api.Message{
+		{Role: "assistant", Content: shortCJK},
+	}, 1)
+	wantShort := "assistant: " + shortCJK
+	if ctxShort != wantShort {
+		t.Fatalf("short CJK context = %q, want %q", ctxShort, wantShort)
 	}
 }
