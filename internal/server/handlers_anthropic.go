@@ -303,7 +303,7 @@ func (s *Server) handleAnthropicMessagesProxy(
 		return
 	}
 
-	reqBody, err := anthropicRequestToProxyBody(req, opts, false)
+	reqBody, err := anthropicRequestToProxyBodyForEngine(req, opts, false, eng)
 	if err != nil {
 		writeAnthropicError(w, http.StatusBadRequest, err.Error())
 		return
@@ -393,7 +393,7 @@ func (s *Server) handleAnthropicMessagesProxyStream(
 	inputTokens int,
 	id string,
 ) {
-	reqBody, err := anthropicRequestToProxyBody(req, opts, true)
+	reqBody, err := anthropicRequestToProxyBodyForEngine(req, opts, true, eng)
 	if err != nil {
 		writeAnthropicError(w, http.StatusBadRequest, err.Error())
 		return
@@ -747,7 +747,7 @@ func (s *Server) handleAnthropicMessagesWithTools(
 		return
 	}
 
-	reqBody, err := anthropicRequestToProxyBody(req, opts, false)
+	reqBody, err := anthropicRequestToProxyBodyForEngine(req, opts, false, eng)
 	if err != nil {
 		writeAnthropicError(w, http.StatusBadRequest, err.Error())
 		return
@@ -939,6 +939,17 @@ func anthropicMessagesToInference(req api.AnthropicMessageRequest) []inference.M
 		})
 	}
 	return messages
+}
+
+func anthropicRequestToProxyBodyForEngine(req api.AnthropicMessageRequest, opts inference.Options, stream bool, eng inference.Engine) (map[string]interface{}, error) {
+	body, err := anthropicRequestToProxyBody(req, opts, stream)
+	if err != nil {
+		return nil, err
+	}
+	if !inference.SupportsExtendedSamplingParams(eng) {
+		delete(body, "top_k")
+	}
+	return body, nil
 }
 
 func anthropicRequestToProxyBody(req api.AnthropicMessageRequest, opts inference.Options, stream bool) (map[string]interface{}, error) {
