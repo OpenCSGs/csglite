@@ -565,7 +565,7 @@ func TestHandleOpenAIChatCompletionsToolModePreservesRefusal(t *testing.T) {
 
 	t.Run("non-streaming", func(t *testing.T) {
 		s := newServer()
-		reqBody := `{"model":"test/model","messages":[{"role":"user","content":"do something unsafe"}],"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}],"stream":false}`
+		reqBody := `{"model":"test/model","source":"local","messages":[{"role":"user","content":"do something unsafe"}],"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}],"stream":false}`
 		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(reqBody))
 		w := httptest.NewRecorder()
 		s.handleOpenAIChatCompletions(w, req)
@@ -591,7 +591,7 @@ func TestHandleOpenAIChatCompletionsToolModePreservesRefusal(t *testing.T) {
 
 	t.Run("streaming", func(t *testing.T) {
 		s := newServer()
-		reqBody := `{"model":"test/model","messages":[{"role":"user","content":"do something unsafe"}],"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}],"stream":true}`
+		reqBody := `{"model":"test/model","source":"local","messages":[{"role":"user","content":"do something unsafe"}],"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}],"stream":true}`
 		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(reqBody))
 		w := httptest.NewRecorder()
 		s.handleOpenAIChatCompletions(w, req)
@@ -623,6 +623,38 @@ func TestHandleOpenAIChatCompletionsToolModePreservesRefusal(t *testing.T) {
 		}
 		if !sawRefusal {
 			t.Fatalf("expected SSE stream to emit refusal delta %q; body=%s", refusalText, w.Body.String())
+		}
+	})
+
+	t.Run("multi-turn request forwarding", func(t *testing.T) {
+		var capturedBody map[string]interface{}
+		engine := &rawResponseChatEngine{
+			do: func(body map[string]interface{}) (*http.Response, error) {
+				capturedBody = body
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(upstreamBody)),
+				}, nil
+			},
+		}
+		s := newTestServerWithConfig(t, &config.Config{ModelDir: t.TempDir()})
+		s.engines["test/model"] = &managedEngine{engine: engine, numCtx: 8192, numParallel: 1}
+
+		reqBody := `{"model":"test/model","source":"local","messages":[{"role":"user","content":"do something unsafe"},{"role":"assistant","content":null,"refusal":"I cannot help with that."},{"role":"user","content":"okay, something safe"}],"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}],"stream":false}`
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(reqBody))
+		w := httptest.NewRecorder()
+		s.handleOpenAIChatCompletions(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+		}
+		msgs, ok := capturedBody["messages"].([]map[string]interface{})
+		if !ok || len(msgs) != 3 {
+			t.Fatalf("proxied messages = %#v, want 3 messages", capturedBody["messages"])
+		}
+		if msgs[1]["role"] != "assistant" || msgs[1]["content"] != nil || msgs[1]["refusal"] != refusalText {
+			t.Fatalf("proxied assistant history message = %#v, want role=assistant, content=nil, refusal=%q", msgs[1], refusalText)
 		}
 	})
 }

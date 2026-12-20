@@ -277,6 +277,9 @@ func ollamaMessagesToOpenAI(messages []api.Message, tools []api.Tool) ([]map[str
 			if msg.Reasoning != "" {
 				m["reasoning"] = msg.Reasoning
 			}
+			if msg.Refusal != "" {
+				m["refusal"] = msg.Refusal
+			}
 			out = append(out, m)
 		case "tool", "function":
 			toolName := msg.ToolName
