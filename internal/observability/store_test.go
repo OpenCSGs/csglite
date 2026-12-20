@@ -478,3 +478,84 @@ func TestStoreAcceptsDatabasesWithRemovedRouterColumns(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestStoreSearchEscapesLikeWildcards(t *testing.T) {
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	ctx := t.Context()
+	now := time.Now().UTC()
+	records := []RequestRecord{
+		{
+			ID: "req_1", RequestID: "rid_1", TraceID: "trace_1", Model: "gpt_4",
+			StartedAt: now, CompletedAt: now, Method: "POST", Path: "/v1/chat/completions",
+			Status: "completed", StatusCode: http.StatusOK,
+		},
+		{
+			ID: "req-1", RequestID: "rid-1", TraceID: "trace-1", Model: "gpt-4",
+			StartedAt: now.Add(time.Second), CompletedAt: now.Add(time.Second), Method: "POST", Path: "/v1/chat/completions",
+			Status: "completed", StatusCode: http.StatusOK,
+		},
+		{
+			ID: "req%pct", RequestID: "rid%pct", TraceID: "trace%pct", Model: "model%100",
+			StartedAt: now.Add(2 * time.Second), CompletedAt: now.Add(2 * time.Second), Method: "POST", Path: "/v1/chat/completions",
+			Status: "completed", StatusCode: http.StatusOK,
+		},
+		{
+			ID: "reqXpct", RequestID: "ridXpct", TraceID: "traceXpct", Model: "modelX100",
+			StartedAt: now.Add(3 * time.Second), CompletedAt: now.Add(3 * time.Second), Method: "POST", Path: "/v1/chat/completions",
+			Status: "completed", StatusCode: http.StatusOK,
+		},
+		{
+			ID: `req\bs`, RequestID: `rid\bs`, TraceID: `trace\bs`, Model: `org\model`,
+			StartedAt: now.Add(4 * time.Second), CompletedAt: now.Add(4 * time.Second), Method: "POST", Path: "/v1/chat/completions",
+			Status: "completed", StatusCode: http.StatusOK,
+		},
+		{
+			ID: "reqXbs", RequestID: "ridXbs", TraceID: "traceXbs", Model: "orgXmodel",
+			StartedAt: now.Add(5 * time.Second), CompletedAt: now.Add(5 * time.Second), Method: "POST", Path: "/v1/chat/completions",
+			Status: "completed", StatusCode: http.StatusOK,
+		},
+	}
+	for _, record := range records {
+		if err := store.Add(ctx, record); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cases := []struct {
+		name   string
+		filter RequestFilter
+		wantID string
+		wantTr string
+	}{
+		{name: "model underscore", filter: RequestFilter{Model: "gpt_4"}, wantID: "req_1", wantTr: "trace_1"},
+		{name: "model percent", filter: RequestFilter{Model: "model%100"}, wantID: "req%pct", wantTr: "trace%pct"},
+		{name: "model backslash", filter: RequestFilter{Model: `org\model`}, wantID: `req\bs`, wantTr: `trace\bs`},
+		{name: "query underscore", filter: RequestFilter{Query: "req_1"}, wantID: "req_1", wantTr: "trace_1"},
+		{name: "query percent", filter: RequestFilter{Query: "req%pct"}, wantID: "req%pct", wantTr: "trace%pct"},
+		{name: "query backslash", filter: RequestFilter{Query: `req\bs`}, wantID: `req\bs`, wantTr: `trace\bs`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reqPage, err := store.ListRequests(ctx, tc.filter)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if reqPage.Total != 1 || len(reqPage.Items) != 1 || reqPage.Items[0].ID != tc.wantID {
+				t.Fatalf("ListRequests(%+v) = total %d, items %+v; want only %q", tc.filter, reqPage.Total, reqPage.Items, tc.wantID)
+			}
+			tracePage, err := store.ListTraces(ctx, tc.filter)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tracePage.Total != 1 || len(tracePage.Items) != 1 || tracePage.Items[0].TraceID != tc.wantTr {
+				t.Fatalf("ListTraces(%+v) = total %d, items %+v; want only %q", tc.filter, tracePage.Total, tracePage.Items, tc.wantTr)
+			}
+		})
+	}
+}
