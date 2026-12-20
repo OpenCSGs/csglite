@@ -17,6 +17,7 @@ import (
 	"github.com/opencsgs/csglite/internal/config"
 	"github.com/opencsgs/csglite/internal/inference"
 	"github.com/opencsgs/csglite/internal/model"
+	"github.com/opencsgs/csglite/internal/observability"
 	"github.com/opencsgs/csglite/pkg/api"
 )
 
@@ -882,6 +883,7 @@ func TestTryNativeAnthropicMessagesStreamRecordsCacheInputTokens(t *testing.T) {
 	tests := []struct {
 		name      string
 		usageJSON string
+		deltas    int
 		wantInput int64
 	}{
 		{
@@ -893,6 +895,12 @@ func TestTryNativeAnthropicMessagesStreamRecordsCacheInputTokens(t *testing.T) {
 			name:      "creation cache tokens only",
 			usageJSON: `{"input_tokens":10,"cache_creation_input_tokens":200,"output_tokens":1}`,
 			wantInput: 210,
+		},
+		{
+			name:      "stream longer than the usage tail",
+			usageJSON: `{"input_tokens":10,"cache_creation_input_tokens":30,"cache_read_input_tokens":60,"output_tokens":1}`,
+			deltas:    2000,
+			wantInput: 100,
 		},
 	}
 
@@ -906,6 +914,7 @@ func TestTryNativeAnthropicMessagesStreamRecordsCacheInputTokens(t *testing.T) {
 				`event: content_block_delta`,
 				`data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}`,
 				``,
+				strings.Repeat(`data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"more"}}`+"\n\n", tc.deltas),
 				`event: message_delta`,
 				`data: {"type":"message_delta","usage":{"output_tokens":9}}`,
 				``,
@@ -1420,5 +1429,22 @@ func TestStreamOpenAIChatAsAnthropicToolCallsWithoutIndexOrID(t *testing.T) {
 	}
 	if !strings.Contains(got, `"partial_json":"{\"city\":\"NYC\"}"`) || !strings.Contains(got, `"partial_json":"{\"tz\":\"UTC\"}"`) {
 		t.Fatalf("expected both tool call arguments to stay separate, got:\n%s", got)
+	}
+}
+
+func TestObservabilityAnthropicCacheCreationOnlyUsage(t *testing.T) {
+	s := newTestServer(t)
+	handler := s.observabilityMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"usage":{"input_tokens":10,"cache_creation_input_tokens":200,"output_tokens":8}}`))
+	}))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"test/model"}`)))
+
+	list, err := s.observability.ListRequests(context.Background(), observability.RequestFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Items) != 1 || list.Items[0].InputTokens != 210 {
+		t.Fatalf("observability records = %#v, want one with 210 input tokens", list.Items)
 	}
 }

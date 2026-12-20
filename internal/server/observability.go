@@ -542,6 +542,7 @@ func updateObservationResponseUsage(value map[string]any, result *observationRes
 	topLevelRead, hasTopLevelRead := observationJSONInt(value, "cached_tokens")
 	readTokens = max(readTokens, topLevelRead)
 	creationTokens, hasCreation := observationJSONInt(value, "cache_creation_input_tokens", "cache_creation_tokens", "write_cached_tokens", "cache_write_tokens")
+	_, hasAnthropicCreation := observationJSONInt(value, "cache_creation_input_tokens")
 	nestedRead, hasNestedRead := observationNestedJSONInt(value, "cached_tokens", "prompt_tokens_details", "input_tokens_details")
 	if hasNestedRead {
 		readTokens = max(readTokens, nestedRead)
@@ -557,7 +558,7 @@ func updateObservationResponseUsage(value map[string]any, result *observationRes
 	result.readTokens = max(result.readTokens, readTokens)
 	result.creationTokens = max(result.creationTokens, creationTokens)
 	switch {
-	case hasAnthropicRead:
+	case hasAnthropicRead || hasAnthropicCreation:
 		result.eligibleTokens = max(result.eligibleTokens, inputTokens+readTokens+creationTokens)
 	case hasTopLevelRead:
 		switch {

@@ -90,12 +90,17 @@ type apiUsagePoolMetadata struct {
 
 // streamUsageCapture keeps the tail of a proxied upstream stream so the usage
 // block a provider emits at the end of the stream can still be recorded after
-// the bytes have been forwarded to the client.
+// the bytes have been forwarded to the client. It also keeps the head, where
+// Anthropic streams report input and cache tokens (message_start).
 type streamUsageCapture struct {
+	head []byte
 	tail []byte
 }
 
 func (c *streamUsageCapture) Write(p []byte) (int, error) {
+	if room := observabilityUsageTailLimit - len(c.head); room > 0 {
+		c.head = append(c.head, p[:min(room, len(p))]...)
+	}
 	c.tail = appendUsageTail(c.tail, p)
 	return len(p), nil
 }
@@ -105,18 +110,17 @@ func (c *streamUsageCapture) Write(p []byte) (int, error) {
 // fall back to its own estimate.
 func (c *streamUsageCapture) usage() (int, int, bool) {
 	result := observationResponseUsageFromBodies(c.tail)
-	inputTokens := max(result.inputTokens, result.eligibleTokens)
-	if inputTokens <= 0 && result.outputTokens <= 0 {
+	if result.inputTokens <= 0 && result.outputTokens <= 0 {
 		return 0, 0, false
 	}
-	return int(inputTokens), int(result.outputTokens), true
+	return int(result.inputTokens), int(result.outputTokens), true
 }
 
 // anthropicUsage reports token counts from a native Anthropic SSE stream,
 // summing uncached input_tokens with cache_creation_input_tokens and
 // cache_read_input_tokens as defined by the Anthropic Messages API.
 func (c *streamUsageCapture) anthropicUsage() (int, int, bool) {
-	result := observationResponseUsageFromBodies(c.tail)
+	result := observationResponseUsageFromBodies(c.head, c.tail)
 	inputTokens := max(result.inputTokens+result.readTokens+result.creationTokens, result.eligibleTokens)
 	if inputTokens <= 0 && result.outputTokens <= 0 {
 		return 0, 0, false
