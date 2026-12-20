@@ -495,6 +495,13 @@ func responsesInputToOpenAIMessages(input interface{}) ([]api.Message, error) {
 		messages := make([]api.Message, 0, len(value))
 		pendingToolCalls := make([]api.ToolCall, 0)
 		pendingReasoning := ""
+		var pendingImages []interface{}
+		flushImages := func() {
+			if len(pendingImages) > 0 {
+				messages = append(messages, api.Message{Role: "user", Content: pendingImages})
+				pendingImages = nil
+			}
+		}
 		flushPending := func() {
 			if len(pendingToolCalls) == 0 {
 				return
@@ -518,6 +525,11 @@ func responsesInputToOpenAIMessages(input interface{}) ([]api.Message, error) {
 			if err != nil {
 				return nil, err
 			}
+			// Images returned by tools wait until the run of tool outputs ends,
+			// so the tool messages stay next to their assistant turn.
+			if kind != "function_call_output" {
+				flushImages()
+			}
 			if kind == "function_call" {
 				pendingToolCalls = append(pendingToolCalls, toolCall)
 				continue
@@ -536,7 +548,11 @@ func responsesInputToOpenAIMessages(input interface{}) ([]api.Message, error) {
 				}
 				messages = append(messages, *msg)
 			}
+			if kind == "function_call_output" {
+				pendingImages = append(pendingImages, responsesToolOutputImages(item)...)
+			}
 		}
+		flushImages()
 		flushPending()
 		if pendingReasoning != "" {
 			messages = append(messages, api.Message{Role: "assistant", Content: "", ReasoningContent: pendingReasoning})
@@ -556,6 +572,11 @@ func responsesInputToOpenAIMessages(input interface{}) ([]api.Message, error) {
 		}
 		if msg == nil {
 			return nil, nil
+		}
+		if kind == "function_call_output" {
+			if images := responsesToolOutputImages(value); len(images) > 0 {
+				return []api.Message{*msg, {Role: "user", Content: images}}, nil
+			}
 		}
 		return []api.Message{*msg}, nil
 	default:
@@ -877,6 +898,27 @@ func responsesImagePart(item interface{}) map[string]interface{} {
 		"type":      "image_url",
 		"image_url": imageURL,
 	}
+}
+
+// responsesToolOutputImages returns the images of a function_call_output item.
+// Tool messages are text-only in the OpenAI format, so the caller forwards
+// them in a following user message.
+func responsesToolOutputImages(item interface{}) []interface{} {
+	value, ok := item.(map[string]interface{})
+	if !ok {
+		return nil
+	}
+	parts, ok := value["output"].([]interface{})
+	if !ok {
+		return nil
+	}
+	var images []interface{}
+	for _, part := range parts {
+		if image := responsesImagePart(part); image != nil {
+			images = append(images, image)
+		}
+	}
+	return images
 }
 
 func responsesContentText(content interface{}) string {
