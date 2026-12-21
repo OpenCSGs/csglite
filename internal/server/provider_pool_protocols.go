@@ -59,9 +59,13 @@ func modelServiceProtocols(category string, info api.ModelInfo, source string) [
 			paths = append(paths, "decisions")
 		}
 	}
-	// Existing third-party adapters support text, embeddings and images. Cloud
-	// ASR exists, while TTS is currently provided by local or cluster runtimes.
-	if strings.HasPrefix(source, "provider:") && (category == "asr" || category == "tts" || category == "decision") {
+	// Existing third-party adapters support text, embeddings and images; OpenRouter
+	// also serves /decisions. Cloud ASR exists, while TTS is currently provided
+	// by local or cluster runtimes.
+	if strings.HasPrefix(source, "provider:") && (category == "asr" || category == "tts") {
+		return []string{}
+	}
+	if strings.HasPrefix(source, "provider:") && category == "decision" && !thirdPartySourceSupportsDecisions(source) {
 		return []string{}
 	}
 	if source == "cloud" && category == "tts" {
@@ -107,7 +111,14 @@ func (s *Server) poolMemberInfo(member config.ProviderPoolMember) (api.ModelInfo
 	}
 	for _, m := range config.GetProviderModelSelections(provider) {
 		if m.Model == member.Model {
-			return api.ModelInfo{PipelineTag: m.PipelineTag, InputModalities: m.InputModalities, OutputModalities: m.OutputModalities}, true
+			typed, only := thirdPartyDecisionFlags(m.PipelineTag, m.OutputModalities)
+			return api.ModelInfo{
+				PipelineTag:      m.PipelineTag,
+				InputModalities:  m.InputModalities,
+				OutputModalities: m.OutputModalities,
+				TypedDecisions:   typed,
+				DecisionOnly:     only,
+			}, true
 		}
 	}
 	return api.ModelInfo{}, false

@@ -25,6 +25,9 @@ function pipelineTagLabel(tag?: string): string {
       return t("pipeline.textToSpeech");
     case "automatic-speech-recognition":
       return t("pipeline.speechRecognition");
+    case "typed-decisions":
+    case "decision":
+      return t("pipeline.typedDecisions");
     default:
       return t("pipeline.languageModel");
   }
@@ -45,6 +48,9 @@ function modalityLabel(modality: string): string {
       return t("pipeline.modalityFile");
     case "transcription":
       return t("pipeline.modalityText");
+    case "decisions":
+    case "decision":
+      return t("pipeline.modalityDecisions");
     default:
       return modality;
   }

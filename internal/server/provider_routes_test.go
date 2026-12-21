@@ -3,8 +3,11 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -391,5 +394,177 @@ func TestProviderScopedDecisionsRejectsCloudModelOnLocalRoute(t *testing.T) {
 	}
 	if len(g.systemOneBodies) != 0 {
 		t.Fatalf("local route forwarded to the gateway: %q", g.systemOneBodies)
+	}
+}
+
+func TestOpenRouterDecisionsRoutingAndModelService(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	config.ResetProviders()
+	config.ResetProviderPools()
+	config.ResetProviderModelAllowlist()
+	t.Cleanup(config.ResetProviders)
+	t.Cleanup(config.ResetProviderPools)
+	t.Cleanup(config.ResetProviderModelAllowlist)
+
+	var seenBodies []string
+	var seenAuth []string
+	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/models":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{
+					{
+						"id":   "typesafe/jev-1.16",
+						"name": "TypeSafe: Jev 1.16",
+						"architecture": map[string]any{
+							"modality":          "text+image->decisions",
+							"input_modalities":  []string{"text", "image"},
+							"output_modalities": []string{"decisions"},
+						},
+					},
+				},
+			})
+		case "/api/v1/decisions":
+			body, _ := io.ReadAll(r.Body)
+			seenBodies = append(seenBodies, string(body))
+			seenAuth = append(seenAuth, r.Header.Get("Authorization"))
+			_, _ = io.WriteString(w, `{"answers":{"q000":{"type":"noul","noul":0.94},"q001":{"type":"choice","choice":"billing","probabilities":{"billing":0.8,"technical":0.2}}},"usage":{"input_tokens":42}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer apiServer.Close()
+
+	s := newTestServer(t)
+	if err := config.SaveProviders([]config.ThirdPartyProvider{
+		{ID: "or1", Name: "OpenRouter", BaseURL: apiServer.URL + "/api/v1", APIKey: "sk-or", Provider: "openrouter", Enabled: true},
+		{ID: "oa1", Name: "OpenAI", BaseURL: "http://127.0.0.1:1/v1", APIKey: "sk-oa", Provider: "openai", Enabled: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Catalog exposes typesafe/jev-1.16 as decision-only typed-decisions model.
+	catReq := httptest.NewRequest(http.MethodGet, "/api/tags/manage?provider=or1&q=jev", nil)
+	catW := httptest.NewRecorder()
+	s.handleProviderTagsManageList(catW, catReq)
+	if catW.Code != http.StatusOK {
+		t.Fatalf("catalog status = %d body=%s", catW.Code, catW.Body.String())
+	}
+	var catResp struct {
+		RemoteSearch bool `json:"remote_search"`
+		Models       []struct {
+			Model            string   `json:"model"`
+			Category         string   `json:"category"`
+			PipelineTag      string   `json:"pipeline_tag"`
+			OutputModalities []string `json:"output_modalities"`
+			TypedDecisions   bool     `json:"typed_decisions"`
+			DecisionOnly     bool     `json:"decision_only"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(catW.Body.Bytes(), &catResp); err != nil {
+		t.Fatal(err)
+	}
+	if !catResp.RemoteSearch || len(catResp.Models) != 1 {
+		t.Fatalf("catalog = %s", catW.Body.String())
+	}
+	m := catResp.Models[0]
+	if m.Model != "typesafe/jev-1.16" || m.Category != "decision" || m.PipelineTag != "typed-decisions" || !m.TypedDecisions || !m.DecisionOnly {
+		t.Fatalf("unexpected model metadata: %+v", m)
+	}
+	if len(m.OutputModalities) != 1 || m.OutputModalities[0] != "decisions" {
+		t.Fatalf("output_modalities = %#v, want [decisions]", m.OutputModalities)
+	}
+
+	// Provider-scoped /decisions route forwards to OpenRouter /decisions.
+	decBody := `{
+		"model":"typesafe/jev-1.16",
+		"input":"I was charged twice.",
+		"questions":[
+			{"type":"predicate","name":"refund","instructions":"Is this a refund request?"},
+			{"type":"choice","name":"department","instructions":"Which department?","choices":[{"value":"billing"},{"value":"technical"}]}
+		]
+	}`
+	req := httptest.NewRequest(http.MethodPost, "/providers/or1/v1/decisions", bytes.NewBufferString(decBody))
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	s.routes().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("provider decisions status = %d body=%s", w.Code, w.Body.String())
+	}
+	if len(seenBodies) != 1 || !strings.Contains(seenBodies[0], `"model":"typesafe/jev-1.16"`) || !strings.Contains(seenBodies[0], `"state":"I was charged twice."`) {
+		t.Fatalf("openrouter bodies = %q", seenBodies)
+	}
+	if seenAuth[0] != "Bearer sk-or" {
+		t.Fatalf("Authorization = %q, want Bearer sk-or", seenAuth[0])
+	}
+	var decResp struct {
+		Model   string           `json:"model"`
+		Answers []map[string]any `json:"answers"`
+		Usage   map[string]any   `json:"usage"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &decResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(decResp.Answers) != 2 || decResp.Answers[0]["probability"] != 0.94 || decResp.Answers[1]["choice"] != "billing" || decResp.Usage["input_tokens"] != float64(42) {
+		t.Fatalf("decision response = %s", w.Body.String())
+	}
+
+	// Non-OpenRouter third-party decision override is rejected.
+	badPoolReq := httptest.NewRequest(http.MethodPost, "/api/provider-pools", strings.NewReader(`{
+		"name":"bad-decision","model":"bad-decision","enabled":true,"category":"decision",
+		"members":[{"id":"m1","source":"provider:oa1","model":"gpt-4o","category":"decision"}]
+	}`))
+	badPoolW := httptest.NewRecorder()
+	s.handleProviderPoolCreate(badPoolW, badPoolReq)
+	if badPoolW.Code != http.StatusBadRequest || !strings.Contains(badPoolW.Body.String(), "OpenRouter") {
+		t.Fatalf("non-openrouter decision pool status = %d body=%s", badPoolW.Code, badPoolW.Body.String())
+	}
+
+	// OpenRouter decision model service publishes the decisions protocol and serves /ai-gateway/v1/decisions.
+	poolReq := httptest.NewRequest(http.MethodPost, "/api/provider-pools", strings.NewReader(`{
+		"name":"Jev 1.16","model":"jev-public","enabled":true,"category":"decision",
+		"members":[{"id":"m1","source":"provider:or1","model":"typesafe/jev-1.16","category":"decision"}]
+	}`))
+	poolW := httptest.NewRecorder()
+	s.handleProviderPoolCreate(poolW, poolReq)
+	if poolW.Code != http.StatusCreated {
+		t.Fatalf("openrouter decision pool status = %d body=%s", poolW.Code, poolW.Body.String())
+	}
+	var poolResp struct {
+		Category           string   `json:"category"`
+		InferenceProtocols []string `json:"inference_protocols"`
+		TypedDecisions     bool     `json:"typed_decisions"`
+		DecisionOnly       bool     `json:"decision_only"`
+	}
+	if err := json.Unmarshal(poolW.Body.Bytes(), &poolResp); err != nil {
+		t.Fatal(err)
+	}
+	if poolResp.Category != "decision" || !poolResp.TypedDecisions || !poolResp.DecisionOnly || len(poolResp.InferenceProtocols) != 1 || poolResp.InferenceProtocols[0] != "decisions" {
+		t.Fatalf("pool metadata = %+v", poolResp)
+	}
+
+	gwReq := httptest.NewRequest(http.MethodPost, "/ai-gateway/v1/decisions", bytes.NewBufferString(strings.Replace(decBody, "typesafe/jev-1.16", "jev-public", 1)))
+	gwReq.RemoteAddr = "127.0.0.1:12345"
+	gwReq.Header.Set("Content-Type", "application/json")
+	gwW := httptest.NewRecorder()
+	s.routes().ServeHTTP(gwW, gwReq)
+	if gwW.Code != http.StatusOK {
+		t.Fatalf("gateway decisions status = %d body=%s", gwW.Code, gwW.Body.String())
+	}
+	var gwResp struct {
+		Model string `json:"model"`
+	}
+	if err := json.Unmarshal(gwW.Body.Bytes(), &gwResp); err != nil {
+		t.Fatal(err)
+	}
+	if gwResp.Model != "jev-public" {
+		t.Fatalf("gateway response model = %q, want jev-public", gwResp.Model)
+	}
+	if len(seenBodies) != 2 || !strings.Contains(seenBodies[1], `"model":"typesafe/jev-1.16"`) {
+		t.Fatalf("openrouter gateway bodies = %q", seenBodies)
 	}
 }

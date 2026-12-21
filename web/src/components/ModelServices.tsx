@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { createPortal } from "preact/compat";
 import { t } from "../i18n";
-import { createProviderPool, deleteProviderPool, getCluster, getProviderManageTags, getProviderPools, getProviderSelectedTags, updateProviderPool } from "../api/client";
+import { createProviderPool, deleteProviderPool, getCluster, getProviderManageTagsResult, getProviderPools, getProviderSelectedTags, updateProviderPool } from "../api/client";
 import type { ModelInfo, ProviderPool, ProviderPoolMember, ThirdPartyProvider } from "../api/client";
 import { ApiInfoDialog } from "./ApiInfoDialog";
 import { useRuntimeAPIOrigin } from "../utils/runtimeAPIOrigin";
@@ -13,6 +13,9 @@ const buttonClass = "rounded-lg border border-gray-200 bg-white px-3 py-2 text-x
 const primaryClass = "rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50";
 const policies = ["fixed", "failover", "weighted", "priority_weight"];
 const providerCapabilities = ["chat", "embedding", "image"] as const;
+const openRouterCapabilities = ["chat", "embedding", "image", "decision"] as const;
+const isOpenRouterProvider = (provider?: ThirdPartyProvider) =>
+  Boolean(provider && ((provider.provider || "").trim().toLowerCase() === "openrouter" || (provider.base_url || "").toLowerCase().includes("openrouter.ai")));
 const blankService = (): ProviderPool => ({ id: "", name: "", model: "", enabled: true, policy: "weighted", category: "chat", members: [] });
 
 export function ModelServices({ providers, catalogRequest, onCatalogOpened, onChanged }: {
@@ -33,6 +36,10 @@ export function ModelServices({ providers, catalogRequest, onCatalogOpened, onCh
   const [catalog, setCatalog] = useState<ModelInfo[]>([]);
   const [nodeNames, setNodeNames] = useState<Record<string, string>>({});
   const [catalogSearch, setCatalogSearch] = useState("");
+  const [catalogRemoteSearch, setCatalogRemoteSearch] = useState(false);
+  const [catalogSearchResults, setCatalogSearchResults] = useState<ModelInfo[] | null>(null);
+  const [catalogSearching, setCatalogSearching] = useState(false);
+  const [catalogSearchError, setCatalogSearchError] = useState("");
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [catalogError, setCatalogError] = useState("");
   const [catalogVersion, setCatalogVersion] = useState(0);
@@ -46,6 +53,8 @@ export function ModelServices({ providers, catalogRequest, onCatalogOpened, onCh
   const editor = useRef<HTMLDialogElement>(null);
   const deleteDialog = useRef<HTMLDialogElement>(null);
   const refreshSequence = useRef(0);
+  const catalogSearchSequence = useRef(0);
+  const catalogSearchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const refresh = async () => {
     const sequence = ++refreshSequence.current;
     const next = await getProviderPools();
@@ -89,18 +98,53 @@ export function ModelServices({ providers, catalogRequest, onCatalogOpened, onCh
   useEffect(() => {
     if (!draft) return;
     let active = true;
+    clearTimeout(catalogSearchTimer.current);
+    catalogSearchSequence.current++;
     setCatalog([]); setCatalogError(""); setCatalogLoading(true);
-    const request = source === "local" || source === "cluster" ? getProviderSelectedTags("local") : getProviderManageTags(source === "cloud" ? "csghub" : source.slice(9));
-    void request.then(models => {
+    setCatalogRemoteSearch(false); setCatalogSearchResults(null); setCatalogSearching(false); setCatalogSearchError("");
+    const request = source === "local" || source === "cluster"
+      ? getProviderSelectedTags("local").then(models => ({ models, remoteSearch: false }))
+      : getProviderManageTagsResult(source === "cloud" ? "csghub" : source.slice(9));
+    void request.then(({ models, remoteSearch }) => {
       if (!active) return;
       setNodeNames(current => ({ ...current, ...Object.fromEntries(models.flatMap(m => (m.nodes || []).map(n => [`node:${n.uuid}`, n.name]))) }));
+      setCatalogRemoteSearch(remoteSearch);
       setCatalog(source === "cluster" ? models.filter(m => m.nodes?.length || m.source === "cluster").flatMap(m => [
         { ...m, source: "cluster" },
         ...(m.nodes || []).filter(n => n.online).map(n => ({ ...m, source: `node:${n.uuid}`, display_name: `${m.display_name || m.model} · ${n.name}` })),
       ]) : models.filter(m => source !== "local" || !m.source || m.source === "local"));
     }).catch(e => { if (active) setCatalogError(e.message); }).finally(() => { if (active) setCatalogLoading(false); });
-    return () => { active = false; };
+    return () => { active = false; clearTimeout(catalogSearchTimer.current); };
   }, [!!draft, source, catalogVersion]);
+  const handleCatalogSearch = (value: string) => {
+    setCatalogSearch(value);
+    setCatalogSearchError("");
+    clearTimeout(catalogSearchTimer.current);
+    const seq = ++catalogSearchSequence.current;
+    const query = value.trim();
+    if (!query || !catalogRemoteSearch || !source.startsWith("provider:")) {
+      setCatalogSearchResults(null);
+      setCatalogSearching(false);
+      return;
+    }
+    const providerID = source.slice(9);
+    setCatalogSearching(true);
+    catalogSearchTimer.current = setTimeout(() => {
+      void getProviderManageTagsResult(providerID, { q: query }).then(({ models }) => {
+        if (seq !== catalogSearchSequence.current) return;
+        setCatalogSearchResults(models);
+      }).catch(e => {
+        if (seq !== catalogSearchSequence.current) return;
+        setCatalogSearchResults([]);
+        setCatalogSearchError(e?.message || t("settings.providerModelsSearchFailed"));
+      }).finally(() => {
+        if (seq === catalogSearchSequence.current) setCatalogSearching(false);
+      });
+    }, 250);
+  };
+  const visibleCatalog = catalogSearch.trim() && catalogRemoteSearch && source.startsWith("provider:")
+    ? catalogSearchResults ?? []
+    : catalog.filter(m => `${m.model} ${m.display_name || ""}`.toLowerCase().includes(catalogSearch.trim().toLowerCase()));
   const sourceName = (value: string) => {
     if (value === "local") return t("services.local");
     if (value === "cluster") return t("services.sourceCluster");
@@ -174,9 +218,9 @@ export function ModelServices({ providers, catalogRequest, onCatalogOpened, onCh
             </div>)}</div>
             {draft.members.length > 1 && <label class="mt-4 flex gap-2 rounded-lg bg-amber-50 p-3 text-xs leading-5 text-amber-900"><input class="mt-1 shrink-0" type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.currentTarget.checked)} />{t("services.confirmCompatibility")}</label>}
           </div>
-          <div class="rounded-xl border border-indigo-100 bg-indigo-50/30 p-4"><h4 class="text-sm font-medium text-gray-800">{t("services.candidates")}</h4><p class="mb-3 mt-1 text-xs text-gray-500">{t("services.candidatesHint")}</p><div class="flex flex-wrap gap-2"><select aria-label={t("services.source")} class={`${inputClass} sm:w-48`} value={source} onChange={e => setSource(e.currentTarget.value)}><option value="local">{t("services.local")}</option><option value="cluster">{t("services.cluster")}</option>{providers.map(p => <option key={p.id} value={p.builtIn ? "cloud" : `provider:${p.id}`}>{p.name}{!p.enabled ? ` · ${t("services.disabled")}` : ""}</option>)}</select><input class={`${inputClass} min-w-32 flex-1`} aria-label={t("services.searchCandidates")} placeholder={t("services.searchCandidates")} value={catalogSearch} onInput={e => setCatalogSearch(e.currentTarget.value)} /><button class={buttonClass} disabled={catalogLoading} onClick={() => setCatalogVersion(v => v + 1)}>{t("services.refresh")}</button></div>
-            {catalogError && <p class="mt-3 text-sm text-red-600">{catalogError}</p>}
-            <div class="mt-3 max-h-60 overflow-y-auto">{catalogLoading ? <p class="py-5 text-center text-xs text-gray-400">{t("services.loading")}</p> : !catalog.length ? <p class="py-5 text-center text-xs text-gray-400">{t("services.noCandidates")}</p> : catalog.filter(m => `${m.model} ${m.display_name || ""}`.toLowerCase().includes(catalogSearch.toLowerCase())).map(model => {
+          <div class="rounded-xl border border-indigo-100 bg-indigo-50/30 p-4"><h4 class="text-sm font-medium text-gray-800">{t("services.candidates")}</h4><p class="mb-3 mt-1 text-xs text-gray-500">{t("services.candidatesHint")}</p><div class="flex flex-wrap gap-2"><select aria-label={t("services.source")} class={`${inputClass} sm:w-48`} value={source} onChange={e => { setSource(e.currentTarget.value); setCatalogSearch(""); setCatalogSearchResults(null); setCatalogSearchError(""); }}><option value="local">{t("services.local")}</option><option value="cluster">{t("services.cluster")}</option>{providers.map(p => <option key={p.id} value={p.builtIn ? "cloud" : `provider:${p.id}`}>{p.name}{!p.enabled ? ` · ${t("services.disabled")}` : ""}</option>)}</select><input class={`${inputClass} min-w-32 flex-1`} aria-label={t("services.searchCandidates")} placeholder={t("services.searchCandidates")} value={catalogSearch} onInput={e => handleCatalogSearch(e.currentTarget.value)} /><button class={buttonClass} disabled={catalogLoading} onClick={() => setCatalogVersion(v => v + 1)}>{t("services.refresh")}</button></div>
+            {(catalogError || catalogSearchError) && <p class="mt-3 text-sm text-red-600">{catalogError || catalogSearchError}</p>}
+            <div class="mt-3 max-h-60 overflow-y-auto">{catalogLoading ? <p class="py-5 text-center text-xs text-gray-400">{t("services.loading")}</p> : catalogSearching ? <p class="py-5 text-center text-xs text-gray-400">{t("settings.providerModelsSearching")}</p> : !catalog.length ? <p class="py-5 text-center text-xs text-gray-400">{t("services.noCandidates")}</p> : !visibleCatalog.length ? <p class="py-5 text-center text-xs text-gray-400">{t("settings.providerModelsSearchNoMatches")}</p> : visibleCatalog.map(model => {
               const candidateSource = source === "cluster" ? model.source || "cluster" : source;
               const key = `${candidateSource}:${model.model}`;
               const member = draft.members.find(m => m.source === candidateSource && m.model === model.model);
@@ -186,6 +230,8 @@ export function ModelServices({ providers, catalogRequest, onCatalogOpened, onCh
               const bound = services.filter(p => p.members.some(m => m.source === candidateSource && m.model === model.model));
               const incompatible = category === "unsupported" || (draft.members.length > 0 && category !== (draft.category || "chat"));
               const capabilityLabel = t("services.sourceCapability", model.display_name || model.model);
+              const providerObj = providers.find(p => (p.builtIn ? "cloud" : `provider:${p.id}`) === candidateSource);
+              const capabilities = isOpenRouterProvider(providerObj) ? openRouterCapabilities : providerCapabilities;
               return (
                 <div key={key} class="flex flex-wrap items-center justify-between gap-3 border-b border-indigo-100 py-3 last:border-0">
                   <div class="min-w-0">
@@ -201,7 +247,7 @@ export function ModelServices({ providers, catalogRequest, onCatalogOpened, onCh
                         class="rounded-lg border border-gray-200 bg-white px-2 py-1.5 text-xs text-gray-700"
                         value={override || ""}
                         onChange={e => {
-                          const value = providerCapabilities.find(capability => capability === e.currentTarget.value);
+                          const value = capabilities.find(capability => capability === e.currentTarget.value);
                           if (member) {
                             patch({
                               category: draft.members.length === 1 ? value || detectedCategory : draft.category,
@@ -216,7 +262,7 @@ export function ModelServices({ providers, catalogRequest, onCatalogOpened, onCh
                         <option value="" disabled={!!member && (detectedCategory === "unsupported" || (draft.members.length > 1 && detectedCategory !== draft.category))}>
                           {t("services.sourceCapabilityAuto", t(detectedCategory === "unsupported" ? "services.sourceCapabilityUnsupported" : `services.${detectedCategory}`))}
                         </option>
-                        {providerCapabilities.map(capability => (
+                        {capabilities.map(capability => (
                           <option key={capability} value={capability} disabled={!!member && draft.members.length > 1 && capability !== draft.category}>
                             {t(`services.${capability}`)}
                           </option>

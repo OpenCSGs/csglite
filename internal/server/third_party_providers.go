@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -116,6 +117,7 @@ func providerModelInfoFromSelection(provider config.ThirdPartyProvider, selectio
 			outputModalities = inferredOutputs
 		}
 	}
+	typedDecisions, decisionOnly := thirdPartyDecisionFlags(pipelineTag, outputModalities)
 	model := api.ModelInfo{
 		Name:             originalModel,
 		Model:            originalModel,
@@ -124,10 +126,12 @@ func providerModelInfoFromSelection(provider config.ThirdPartyProvider, selectio
 		Format:           "api",
 		Source:           providerSource(provider.ID),
 		Provider:         modelProvider,
-		Category:         categoryForPipelineTag(pipelineTag),
+		Category:         thirdPartyModelCategory(pipelineTag),
 		PipelineTag:      pipelineTag,
 		InputModalities:  inputModalities,
 		OutputModalities: outputModalities,
+		TypedDecisions:   typedDecisions,
+		DecisionOnly:     decisionOnly,
 	}
 	return applyProviderModelMetadata(model, selection)
 }
@@ -273,6 +277,91 @@ func listOpenAICompatibleProviderModelsWithQuery(ctx context.Context, provider c
 	return models, remoteSearch, nil
 }
 
+func thirdPartySourceSupportsDecisions(source string) bool {
+	providerID := providerIDFromSource(source)
+	if providerID == "" {
+		return false
+	}
+	provider, ok := getThirdPartyProvider(providerID)
+	return ok && isOpenRouterProvider(provider)
+}
+
+func thirdPartyDecisionFlags(pipelineTag string, outputs []string) (typed bool, only bool) {
+	if pipelineTag == "typed-decisions" || pipelineTag == "decision" || containsModality(outputs, "decisions") {
+		return true, !containsModality(outputs, "text")
+	}
+	return false, false
+}
+
+func thirdPartyModelCategory(pipelineTag string) string {
+	if pipelineTag == "typed-decisions" || pipelineTag == "decision" {
+		return "decision"
+	}
+	return categoryForPipelineTag(pipelineTag)
+}
+
+func callOpenRouterDecisions(ctx context.Context, provider config.ThirdPartyProvider, modelID string, systemOneBody []byte) ([]byte, error) {
+	baseURL := normalizeThirdPartyProviderBaseURL(provider)
+	if baseURL == "" {
+		return nil, inference.NewHTTPStatusError(http.StatusBadRequest, "third-party provider is missing base URL")
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(systemOneBody, &payload); err != nil {
+		return nil, fmt.Errorf("decoding decision payload: %w", err)
+	}
+	if payload == nil {
+		payload = map[string]json.RawMessage{}
+	}
+	modelRaw, err := json.Marshal(strings.TrimSpace(modelID))
+	if err != nil {
+		return nil, err
+	}
+	payload["model"] = modelRaw
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/decisions", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Content-Type", "application/json")
+	if apiKey := strings.TrimSpace(provider.APIKey); apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+	inference.ApplyOpenAIForwardHeaders(req, providerForwardHeaders(provider))
+
+	client := &http.Client{Timeout: 60 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		message := strings.TrimSpace(string(respBody))
+		var errPayload struct {
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(respBody, &errPayload) == nil && strings.TrimSpace(errPayload.Error.Message) != "" {
+			message = strings.TrimSpace(errPayload.Error.Message)
+		}
+		if message == "" {
+			message = http.StatusText(resp.StatusCode)
+		}
+		return nil, inference.NewHTTPStatusError(resp.StatusCode, message)
+	}
+	return respBody, nil
+}
+
 func thirdPartyProviderModelInfo(provider config.ThirdPartyProvider, item thirdPartyProviderModel) api.ModelInfo {
 	modelID := strings.TrimSpace(item.ID)
 	labelName := modelID
@@ -285,6 +374,7 @@ func thirdPartyProviderModelInfo(provider config.ThirdPartyProvider, item thirdP
 		modelProvider = normalizeModelProvider(provider.ID)
 	}
 	pipelineTag, inputModalities, outputModalities := inferThirdPartyModelMetadata(provider, item)
+	typedDecisions, decisionOnly := thirdPartyDecisionFlags(pipelineTag, outputModalities)
 	return api.ModelInfo{
 		Name:             modelID,
 		Model:            modelID,
@@ -293,10 +383,12 @@ func thirdPartyProviderModelInfo(provider config.ThirdPartyProvider, item thirdP
 		Format:           "api",
 		Source:           providerSource(provider.ID),
 		Provider:         modelProvider,
-		Category:         categoryForPipelineTag(pipelineTag),
+		Category:         thirdPartyModelCategory(pipelineTag),
 		PipelineTag:      pipelineTag,
 		InputModalities:  inputModalities,
 		OutputModalities: outputModalities,
+		TypedDecisions:   typedDecisions,
+		DecisionOnly:     decisionOnly,
 	}
 }
 

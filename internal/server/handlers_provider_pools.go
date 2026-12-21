@@ -182,6 +182,10 @@ func (s *Server) validateProviderPool(_ *http.Request, pool config.ProviderPool,
 			}
 			switch member.Category {
 			case "chat", "embedding", "image":
+			case "decision":
+				if !thirdPartySourceSupportsDecisions(source) {
+					return errProviderPool("third-party source capability decision is only supported for OpenRouter")
+				}
 			default:
 				return errProviderPool("third-party source capability must be chat, embedding or image")
 			}
