@@ -13,6 +13,7 @@ import (
 
 	"github.com/opencsgs/csglite/ee/cluster"
 	"github.com/opencsgs/csglite/internal/cloud"
+	"github.com/opencsgs/csglite/internal/config"
 	"github.com/opencsgs/csglite/internal/decision"
 	"github.com/opencsgs/csglite/internal/inference"
 	"github.com/opencsgs/csglite/internal/model"
@@ -175,6 +176,28 @@ func (s *Server) handleDecisions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	routeSource := providerRouteSourceFromContext(r.Context())
+	targetSource := routeSource
+	if targetSource == "" {
+		targetSource = source
+	}
+	if providerID := providerIDFromSource(targetSource); providerID != "" {
+		provider, ok := getThirdPartyProvider(providerID)
+		if !ok {
+			writeOpenAIError(w, http.StatusNotFound, "not_found", "third-party provider not found")
+			return
+		}
+		if !provider.Enabled {
+			writeOpenAIError(w, http.StatusForbidden, "permission_error", "third-party provider is disabled")
+			return
+		}
+		if isOpenRouterProvider(provider) {
+			s.handleThirdPartyDecisions(w, r, req, provider)
+			return
+		}
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error",
+			"decisions are only available for local and cloud models")
+		return
+	}
 	if routeSource != "" &&
 		!strings.EqualFold(source, "local") &&
 		!strings.EqualFold(source, "cloud") {
@@ -297,6 +320,29 @@ func (s *Server) handleCloudDecisions(w http.ResponseWriter, r *http.Request, re
 	data, err := s.cloud.SystemOne(r.Context(), apiKey, s.resolveCloudOriginalModelID(req.Model), questions.Body())
 	if err != nil {
 		writeOpenAIInferenceError(w, toInferenceError(err))
+		return
+	}
+	resp, err := questions.Answer(data, req.Model)
+	if err != nil {
+		writeOpenAIInferenceError(w, err)
+		return
+	}
+	s.recordAPIUsage(r, req.Model, req.Source, resp.Usage.InputTokens, resp.Usage.OutputTokens)
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// handleThirdPartyDecisions forwards a Decisions request to an OpenRouter
+// provider's /decisions endpoint and translates the System One answer back to
+// the OpenAI Decisions response shape.
+func (s *Server) handleThirdPartyDecisions(w http.ResponseWriter, r *http.Request, req decision.OpenAIRequest, provider config.ThirdPartyProvider) {
+	questions, err := decision.PrepareNativeOpenAI(req)
+	if err != nil {
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return
+	}
+	data, err := callOpenRouterDecisions(r.Context(), provider, providerOriginalModelID(provider.ID, req.Model), questions.Body())
+	if err != nil {
+		writeOpenAIInferenceError(w, err)
 		return
 	}
 	resp, err := questions.Answer(data, req.Model)

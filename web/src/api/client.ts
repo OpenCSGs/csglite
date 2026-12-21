@@ -3119,7 +3119,7 @@ export interface ProviderPoolMember {
   disabled?: boolean;
   source: string;
   model: string;
-  category?: "chat" | "embedding" | "image";
+  category?: "chat" | "embedding" | "image" | "decision";
   priority?: number;
   weight?: number;
   requests_per_minute?: number;

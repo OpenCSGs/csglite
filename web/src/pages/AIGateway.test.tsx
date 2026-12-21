@@ -280,3 +280,76 @@ it("filters locally without extra requests when provider does not support remote
   await vi.waitFor(() => expect(savedPayload).toBeDefined());
   expect(savedPayload?.models.map(item => item.model)).toEqual(["alpha-chat", "beta-chat"]);
 });
+
+it("lets ModelServices search OpenRouter and add typesafe/jev-1.16 as a typed-decision service", async () => {
+  const manageQueries: string[] = [];
+  let saved: { category?: string; members: { source: string; model: string; category?: string }[] } | undefined;
+  const fetch = vi.mocked(globalThis.fetch);
+  const originalFetch = fetch.getMockImplementation()!;
+  fetch.mockImplementation(async (input, init) => {
+    const url = new URL(String(input), "http://localhost");
+    if (url.pathname === "/api/tags/manage") {
+      const q = url.searchParams.get("q") || "";
+      manageQueries.push(q);
+      if (q === "jev") {
+        return Response.json({
+          remote_search: true,
+          models: [
+            {
+              model: "typesafe/jev-1.16",
+              display_name: "typesafe/jev-1.16 [OpenRouter]",
+              category: "decision",
+              pipeline_tag: "typed-decisions",
+              input_modalities: ["text", "image"],
+              output_modalities: ["decisions"],
+              typed_decisions: true,
+              decision_only: true,
+            },
+          ],
+        });
+      }
+      return Response.json({
+        remote_search: true,
+        models: [
+          { model: "openai/gpt-4o", display_name: "openai/gpt-4o [OpenRouter]", pipeline_tag: "text-generation" },
+        ],
+      });
+    }
+    if (url.pathname === "/api/provider-pools" && init?.method === "POST") {
+      saved = JSON.parse(String(init.body));
+      return Response.json({});
+    }
+    return originalFetch(input, init);
+  });
+
+  await act(() => render(<ModelServices
+    providers={[{ id: "or1", name: "OpenRouter", enabled: true, provider: "openrouter", base_url: "https://openrouter.ai/api/v1" }]}
+    catalogRequest={{ source: "provider:or1", serial: 1 }}
+    onCatalogOpened={() => {}}
+    onChanged={async () => {}}
+  />, container));
+
+  const searchInput = await vi.waitFor(() => {
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="Search candidate models"]');
+    expect(input).not.toBeNull();
+    return input!;
+  });
+  await vi.waitFor(() => expect(container.textContent).toContain("openai/gpt-4o"));
+
+  await act(() => {
+    searchInput.value = "jev";
+    searchInput.dispatchEvent(new Event("input"));
+  });
+  await vi.waitFor(() => expect(container.textContent).toContain("typesafe/jev-1.16"));
+  expect(manageQueries).toEqual(["", "jev"]);
+
+  const capability = container.querySelector<HTMLSelectElement>('select[aria-label="Source capability for typesafe/jev-1.16 [OpenRouter]"]')!;
+  expect(capability.selectedOptions[0].textContent).toBe("Auto-detect (Typed decisions)");
+  expect(Array.from(capability.options).map(option => option.value)).toContain("decision");
+
+  await clickButton("Add source");
+  await clickButton("Save service");
+  await vi.waitFor(() => expect(saved).toBeDefined());
+  expect(saved?.category).toBe("decision");
+  expect(saved?.members[0]).toMatchObject({ source: "provider:or1", model: "typesafe/jev-1.16" });
+});

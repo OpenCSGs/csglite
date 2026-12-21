@@ -424,6 +424,13 @@ func TestInferThirdPartyPipelineFromOpenRouterArchitecture(t *testing.T) {
 			wantInput:  "text",
 			wantOutput: "audio",
 		},
+		{
+			name:       "decisions",
+			item:       thirdPartyProviderModel{ID: "typesafe/jev-1.16", Architecture: &providerArchitecture{Modality: "text+image->decisions", InputModalities: []string{"text", "image"}, OutputModalities: []string{"decisions"}}},
+			wantTag:    "typed-decisions",
+			wantInput:  "image",
+			wantOutput: "decisions",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

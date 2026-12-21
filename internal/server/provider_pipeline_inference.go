@@ -217,6 +217,8 @@ func pipelineTagFromMode(mode string) string {
 
 func pipelineTagFromModalities(inputs, outputs []string) string {
 	switch {
+	case containsModality(outputs, "decisions"):
+		return "typed-decisions"
 	case containsModality(outputs, "image"):
 		if containsModality(inputs, "image") {
 			return "image-to-image"
@@ -302,6 +304,8 @@ func normalizePipelineTag(value string) string {
 		return value
 	case "speech-to-text", "audio_transcription", "audio-transcription":
 		return "automatic-speech-recognition"
+	case "typed-decisions", "decision", "decisions":
+		return "typed-decisions"
 	case "audio_speech", "audio-speech":
 		return "text-to-speech"
 	default:
@@ -363,8 +367,10 @@ func ensureModalities(out []string, values ...string) []string {
 func normalizeModality(value string) string {
 	value = strings.TrimSpace(strings.ToLower(value))
 	switch value {
-	case "text", "image", "video", "audio", "speech", "transcription", "file":
+	case "text", "image", "video", "audio", "speech", "transcription", "file", "decisions":
 		return value
+	case "decision":
+		return "decisions"
 	case "images":
 		return "image"
 	default:
