@@ -1575,3 +1575,190 @@ func TestProviderUpdateDisablesSelectedProviderModelsWithoutRemoteFetch(t *testi
 		t.Fatalf("disabling provider should not revalidate remote models, got %d requests", modelRequests)
 	}
 }
+
+func TestOpenRouterProviderModelsIncludesAllModalitiesAndSearch(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	config.ResetProviders()
+	config.ResetProviderModelAllowlist()
+	t.Cleanup(config.ResetProviders)
+	t.Cleanup(config.ResetProviderModelAllowlist)
+
+	var seenQueries []string
+	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/models" {
+			t.Fatalf("unexpected path %q", r.URL.Path)
+		}
+		seenQueries = append(seenQueries, r.URL.RawQuery)
+		if r.URL.Query().Get("output_modalities") != "all" {
+			t.Fatalf("output_modalities = %q, want all", r.URL.Query().Get("output_modalities"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if q := r.URL.Query().Get("q"); q == "jev" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{
+					{
+						"id":   "typesafe/jev-1.16",
+						"name": "TypeSafe: Jev 1.16",
+						"architecture": map[string]any{
+							"modality":          "text+image->decisions",
+							"input_modalities":  []string{"text", "image"},
+							"output_modalities": []string{"decisions"},
+						},
+					},
+				},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": []map[string]any{
+				{"id": "openai/gpt-4o", "name": "OpenAI: GPT-4o"},
+				{"id": "typesafe/jev-1.16", "name": "TypeSafe: Jev 1.16"},
+			},
+		})
+	}))
+	defer apiServer.Close()
+
+	s := newTestServer(t)
+	if err := config.SaveProviders([]config.ThirdPartyProvider{{
+		ID:       "or1",
+		Name:     "OpenRouter",
+		BaseURL:  apiServer.URL + "/api/v1",
+		APIKey:   "sk-or",
+		Provider: "openrouter",
+		Enabled:  true,
+	}}); err != nil {
+		t.Fatalf("save providers: %v", err)
+	}
+
+	// Initial list includes output_modalities=all and marks remote_search=true.
+	req := httptest.NewRequest(http.MethodGet, "/api/tags/manage?provider=or1", nil)
+	w := httptest.NewRecorder()
+	s.handleProviderTagsManageList(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("openrouter list status = %d body=%s", w.Code, w.Body.String())
+	}
+	var listResp api.TagsResponse
+	if err := json.NewDecoder(w.Body).Decode(&listResp); err != nil {
+		t.Fatalf("decode openrouter list: %v", err)
+	}
+	if !listResp.RemoteSearch {
+		t.Fatal("openrouter RemoteSearch = false, want true")
+	}
+	if len(listResp.Models) != 2 || listResp.Models[1].Model != "typesafe/jev-1.16" {
+		t.Fatalf("openrouter models = %#v, want gpt-4o and typesafe/jev-1.16", listResp.Models)
+	}
+
+	// Query search forwards q=jev along with output_modalities=all.
+	req = httptest.NewRequest(http.MethodGet, "/api/tags/manage?provider=or1&q=jev", nil)
+	w = httptest.NewRecorder()
+	s.handleProviderTagsManageList(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("openrouter search status = %d body=%s", w.Code, w.Body.String())
+	}
+	var searchResp api.TagsResponse
+	if err := json.NewDecoder(w.Body).Decode(&searchResp); err != nil {
+		t.Fatalf("decode openrouter search: %v", err)
+	}
+	if !searchResp.RemoteSearch {
+		t.Fatal("openrouter search RemoteSearch = false, want true")
+	}
+	if len(searchResp.Models) != 1 || searchResp.Models[0].Model != "typesafe/jev-1.16" {
+		t.Fatalf("openrouter search models = %#v, want typesafe/jev-1.16", searchResp.Models)
+	}
+
+	// Selecting typesafe/jev-1.16 succeeds because validation uses output_modalities=all too.
+	req = httptest.NewRequest(http.MethodPut, "/api/tags/manage?provider=or1", strings.NewReader(`{"models":[{"model":"typesafe/jev-1.16"}]}`))
+	w = httptest.NewRecorder()
+	s.handleProviderTagsManageReplace(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("openrouter replace status = %d body=%s", w.Code, w.Body.String())
+	}
+	if got := config.GetProviderModelAllowlist("or1"); len(got) != 1 || got[0] != "typesafe/jev-1.16" {
+		t.Fatalf("openrouter allowlist = %#v, want [typesafe/jev-1.16]", got)
+	}
+
+	if len(seenQueries) != 3 || seenQueries[0] != "output_modalities=all" || seenQueries[1] != "output_modalities=all&q=jev" || seenQueries[2] != "output_modalities=all" {
+		t.Fatalf("seenQueries = %#v", seenQueries)
+	}
+}
+
+func TestIsOpenRouterProviderAndEndpointURL(t *testing.T) {
+	byURL := config.ThirdPartyProvider{
+		Provider: "other",
+		BaseURL:  "https://openrouter.ai/api/v1/",
+	}
+	if !isOpenRouterProvider(byURL) {
+		t.Fatal("expected openrouter.ai base URL to be detected as OpenRouter")
+	}
+	got, err := providerModelsEndpointURL(byURL, "jev 1.16")
+	if err != nil {
+		t.Fatalf("providerModelsEndpointURL: %v", err)
+	}
+	if got != "https://openrouter.ai/api/v1/models?output_modalities=all&q=jev+1.16" {
+		t.Fatalf("endpoint = %q", got)
+	}
+
+	withXModel := config.ThirdPartyProvider{
+		Provider: "openrouter",
+		BaseURL:  "https://openrouter.ai/api/v1",
+		Headers:  []config.ProviderHeader{{Name: "X-Model", Value: "typesafe/jev-1.16"}},
+	}
+	if thirdPartyProviderSupportsModelSearch(withXModel) {
+		t.Fatal("expected X-Model configured provider to disable remote search")
+	}
+}
+
+func TestProviderTagsManageListFiltersLocallyWhenSearchUnsupported(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	config.ResetProviders()
+	config.ResetProviderModelAllowlist()
+	t.Cleanup(config.ResetProviders)
+	t.Cleanup(config.ResetProviderModelAllowlist)
+
+	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery != "" {
+			t.Fatalf("unexpected upstream query %q for non-search provider", r.URL.RawQuery)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": []map[string]any{
+				{"id": "alpha-chat", "display_name": "Alpha Model"},
+				{"id": "beta-chat", "display_name": "Beta Model"},
+			},
+		})
+	}))
+	defer apiServer.Close()
+
+	s := newTestServer(t)
+	if err := config.SaveProviders([]config.ThirdPartyProvider{{
+		ID:       "oa1",
+		Name:     "OpenAI",
+		BaseURL:  apiServer.URL + "/v1",
+		APIKey:   "sk-oa",
+		Provider: "openai",
+		Enabled:  true,
+	}}); err != nil {
+		t.Fatalf("save providers: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/tags/manage?provider=oa1&q=BETA", nil)
+	w := httptest.NewRecorder()
+	s.handleProviderTagsManageList(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("manage search status = %d body=%s", w.Code, w.Body.String())
+	}
+	var resp api.TagsResponse
+	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode manage search: %v", err)
+	}
+	if resp.RemoteSearch {
+		t.Fatal("non-search provider RemoteSearch = true, want false")
+	}
+	if len(resp.Models) != 1 || resp.Models[0].Model != "beta-chat" {
+		t.Fatalf("filtered models = %#v, want [beta-chat]", resp.Models)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -166,17 +167,72 @@ func providerManagedModelProviderID(provider modelManageProvider) string {
 	return normalizeModelProvider(provider.ID)
 }
 
-func listOpenAICompatibleProviderModels(ctx context.Context, provider config.ThirdPartyProvider) ([]api.ModelInfo, error) {
+func isOpenRouterProvider(provider config.ThirdPartyProvider) bool {
+	return strings.EqualFold(strings.TrimSpace(provider.Provider), "openrouter") ||
+		providerIDFromBaseURL(provider.BaseURL) == "openrouter"
+}
+
+func thirdPartyProviderSupportsModelSearch(provider config.ThirdPartyProvider) bool {
+	if providerConfiguredModelID(provider) != "" {
+		return false
+	}
+	return isOpenRouterProvider(provider)
+}
+
+func providerModelsHTTPTimeout(provider config.ThirdPartyProvider) time.Duration {
+	if isOpenRouterProvider(provider) {
+		return 15 * time.Second
+	}
+	return 5 * time.Second
+}
+
+func providerModelsEndpointURL(provider config.ThirdPartyProvider, query string) (string, error) {
 	baseURL := normalizeThirdPartyProviderBaseURL(provider)
 	if baseURL == "" {
-		return nil, nil
+		return "", nil
+	}
+	endpoint := baseURL + "/models"
+	if !isOpenRouterProvider(provider) {
+		return endpoint, nil
+	}
+	parsed, err := url.Parse(endpoint)
+	if err != nil {
+		return "", err
+	}
+	params := parsed.Query()
+	if params.Get("output_modalities") == "" {
+		// OpenRouter's /models endpoint defaults to text-output models only,
+		// hiding decision/image/audio/embedding models unless all are requested.
+		params.Set("output_modalities", "all")
+	}
+	if trimmed := strings.TrimSpace(query); trimmed != "" {
+		params.Set("q", trimmed)
+	}
+	parsed.RawQuery = params.Encode()
+	return parsed.String(), nil
+}
+
+func listOpenAICompatibleProviderModels(ctx context.Context, provider config.ThirdPartyProvider) ([]api.ModelInfo, error) {
+	models, _, err := listOpenAICompatibleProviderModelsWithQuery(ctx, provider, "")
+	return models, err
+}
+
+func listOpenAICompatibleProviderModelsWithQuery(ctx context.Context, provider config.ThirdPartyProvider, query string) ([]api.ModelInfo, bool, error) {
+	baseURL := normalizeThirdPartyProviderBaseURL(provider)
+	if baseURL == "" {
+		return nil, false, nil
 	}
 	if modelID := providerConfiguredModelID(provider); modelID != "" {
-		return []api.ModelInfo{thirdPartyProviderModelInfo(provider, thirdPartyProviderModel{ID: modelID})}, nil
+		return []api.ModelInfo{thirdPartyProviderModelInfo(provider, thirdPartyProviderModel{ID: modelID})}, false, nil
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/models", nil)
+	remoteSearch := thirdPartyProviderSupportsModelSearch(provider)
+	endpoint, err := providerModelsEndpointURL(provider, query)
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, false, err
 	}
 	req.Header.Set("Accept", "application/json")
 	if apiKey := strings.TrimSpace(provider.APIKey); apiKey != "" {
@@ -184,22 +240,22 @@ func listOpenAICompatibleProviderModels(ctx context.Context, provider config.Thi
 	}
 	inference.ApplyOpenAIForwardHeaders(req, providerForwardHeaders(provider))
 
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := &http.Client{Timeout: providerModelsHTTPTimeout(provider)}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return nil, fmt.Errorf("listing provider models failed %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, false, fmt.Errorf("listing provider models failed %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
 	var result struct {
 		Data []thirdPartyProviderModel `json:"data"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	models := make([]api.ModelInfo, 0, len(result.Data))
@@ -214,7 +270,7 @@ func listOpenAICompatibleProviderModels(ctx context.Context, provider config.Thi
 		item.ID = modelID
 		models = append(models, thirdPartyProviderModelInfo(provider, item))
 	}
-	return models, nil
+	return models, remoteSearch, nil
 }
 
 func thirdPartyProviderModelInfo(provider config.ThirdPartyProvider, item thirdPartyProviderModel) api.ModelInfo {

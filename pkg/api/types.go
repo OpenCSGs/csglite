@@ -148,7 +148,8 @@ type WebSearchResult struct {
 }
 
 type TagsResponse struct {
-	Models []ModelInfo `json:"models"`
+	Models       []ModelInfo `json:"models"`
+	RemoteSearch bool        `json:"remote_search,omitempty"`
 }
 
 type PipelineTagsResponse struct {
