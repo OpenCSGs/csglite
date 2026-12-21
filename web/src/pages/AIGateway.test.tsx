@@ -140,3 +140,143 @@ it("lets a user correct a vLLM capability and add sources without randomUUID", a
     category: "embedding",
   });
 });
+
+it("uses remote search for providers that support it and preserves selections across searches", async () => {
+  const manageQueries: string[] = [];
+  let savedPayload: { models: { model: string; display_name?: string }[] } | undefined;
+  const fetch = vi.mocked(globalThis.fetch);
+  const originalFetch = fetch.getMockImplementation()!;
+  fetch.mockImplementation(async (input, init) => {
+    const url = new URL(String(input), "http://localhost");
+    if (url.pathname === "/api/providers") {
+      return Response.json({
+        providers: [{ id: "or1", name: "OpenRouter", base_url: "https://openrouter.ai/api/v1", provider: "openrouter", enabled: true }],
+      });
+    }
+    if (url.pathname === "/api/tags/manage" && (!init?.method || init.method === "GET")) {
+      const q = url.searchParams.get("q") || "";
+      manageQueries.push(q);
+      if (q === "jev") {
+        return Response.json({
+          remote_search: true,
+          models: [{ model: "typesafe/jev-1.16", display_name: "typesafe/jev-1.16 [OpenRouter]", pipeline_tag: "text-generation" }],
+        });
+      }
+      return Response.json({
+        remote_search: true,
+        models: [{ model: "openai/gpt-4o", display_name: "openai/gpt-4o [OpenRouter]", pipeline_tag: "text-generation" }],
+      });
+    }
+    if (url.pathname === "/api/tags/manage" && init?.method === "PUT") {
+      savedPayload = JSON.parse(String(init.body));
+      return Response.json({ models: [] });
+    }
+    return originalFetch(input, init);
+  });
+
+  await mountGateway();
+  await clickButton("Providers");
+  await vi.waitFor(() => {
+    const manageButtons = Array.from(container.querySelectorAll("button")).filter(button => button.textContent === "Manage direct models");
+    expect(manageButtons.length).toBe(2);
+  });
+  const manageButtons = Array.from(container.querySelectorAll("button")).filter(button => button.textContent === "Manage direct models");
+  await act(() => { manageButtons[1].click(); });
+
+  const searchInput = await vi.waitFor(() => {
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="Search models by ID or name..."]');
+    expect(input).not.toBeNull();
+    return input!;
+  });
+  expect(container.textContent).toContain("Provider search");
+
+  // Select initial model before searching.
+  const firstCheckbox = await vi.waitFor(() => {
+    const checkbox = container.querySelector<HTMLInputElement>('[role="dialog"] input[type="checkbox"]');
+    expect(checkbox).not.toBeNull();
+    return checkbox!;
+  });
+  await act(() => { firstCheckbox.click(); });
+
+  // Search remotely for "jev".
+  await act(() => {
+    searchInput.value = "jev";
+    searchInput.dispatchEvent(new Event("input"));
+  });
+  await vi.waitFor(() => {
+    expect(container.textContent).toContain("typesafe/jev-1.16");
+  });
+  expect(manageQueries).toEqual(["", "jev"]);
+
+  const jevCheckbox = container.querySelector<HTMLInputElement>('[role="dialog"] input[type="checkbox"]')!;
+  await act(() => { jevCheckbox.click(); });
+  await clickButton("Save Models");
+
+  await vi.waitFor(() => expect(savedPayload).toBeDefined());
+  expect(savedPayload?.models.map(item => item.model)).toEqual(["openai/gpt-4o", "typesafe/jev-1.16"]);
+});
+
+it("filters locally without extra requests when provider does not support remote search", async () => {
+  const manageCalls: string[] = [];
+  let savedPayload: { models: { model: string; display_name?: string }[] } | undefined;
+  const fetch = vi.mocked(globalThis.fetch);
+  const originalFetch = fetch.getMockImplementation()!;
+  fetch.mockImplementation(async (input, init) => {
+    const url = new URL(String(input), "http://localhost");
+    if (url.pathname === "/api/providers") {
+      return Response.json({
+        providers: [{ id: "oa1", name: "OpenAI", base_url: "https://api.openai.com/v1", provider: "openai", enabled: true }],
+      });
+    }
+    if (url.pathname === "/api/tags/manage" && (!init?.method || init.method === "GET")) {
+      manageCalls.push(url.search);
+      return Response.json({
+        models: [
+          { model: "alpha-chat", display_name: "Alpha Chat [OpenAI]", pipeline_tag: "text-generation" },
+          { model: "beta-chat", display_name: "Beta Chat [OpenAI]", pipeline_tag: "text-generation" },
+        ],
+      });
+    }
+    if (url.pathname === "/api/tags/manage" && init?.method === "PUT") {
+      savedPayload = JSON.parse(String(init.body));
+      return Response.json({ models: [] });
+    }
+    return originalFetch(input, init);
+  });
+
+  await mountGateway();
+  await clickButton("Providers");
+  await vi.waitFor(() => {
+    const manageButtons = Array.from(container.querySelectorAll("button")).filter(button => button.textContent === "Manage direct models");
+    expect(manageButtons.length).toBe(2);
+  });
+  const manageButtons = Array.from(container.querySelectorAll("button")).filter(button => button.textContent === "Manage direct models");
+  await act(() => { manageButtons[1].click(); });
+
+  const searchInput = await vi.waitFor(() => {
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="Search models by ID or name..."]');
+    expect(input).not.toBeNull();
+    return input!;
+  });
+  expect(container.textContent).toContain("Local filter");
+
+  // Select alpha-chat before filtering to beta.
+  const alphaCheckbox = container.querySelector<HTMLInputElement>('[role="dialog"] input[type="checkbox"]')!;
+  await act(() => { alphaCheckbox.click(); });
+
+  await act(() => {
+    searchInput.value = "beta";
+    searchInput.dispatchEvent(new Event("input"));
+  });
+  await vi.waitFor(() => {
+    expect(container.textContent).toContain("beta-chat");
+    expect(container.textContent).not.toContain("alpha-chat");
+  });
+  expect(manageCalls).toEqual(["?provider=oa1"]);
+
+  // "Select all" only checks matching visible models and keeps hidden alpha-chat selected.
+  await clickButton("Select all");
+  await clickButton("Save Models");
+  await vi.waitFor(() => expect(savedPayload).toBeDefined());
+  expect(savedPayload?.models.map(item => item.model)).toEqual(["alpha-chat", "beta-chat"]);
+});

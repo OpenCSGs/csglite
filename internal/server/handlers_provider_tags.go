@@ -29,17 +29,21 @@ func (s *Server) handleProviderTagsManageList(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	models, err := s.listProviderManageCatalogModels(r, provider)
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	models, remoteSearch, err := s.listProviderManageCatalogModelsWithQuery(r, provider, query)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "failed to fetch provider models: "+err.Error())
 		return
+	}
+	if !remoteSearch && query != "" {
+		models = filterModelsByQuery(models, query)
 	}
 	models, ok = filterModelsByPipelineCategory(models, r.URL.Query().Get("category"))
 	if !ok {
 		writeError(w, http.StatusBadRequest, "invalid category")
 		return
 	}
-	writeJSON(w, http.StatusOK, api.TagsResponse{Models: models})
+	writeJSON(w, http.StatusOK, api.TagsResponse{Models: models, RemoteSearch: remoteSearch})
 }
 
 func (s *Server) handleProviderTagsManageAdd(w http.ResponseWriter, r *http.Request) {
@@ -299,14 +303,40 @@ func (s *Server) providerModelFromCatalog(r *http.Request, provider modelManageP
 }
 
 func (s *Server) listProviderManageCatalogModels(r *http.Request, provider modelManageProvider) ([]api.ModelInfo, error) {
+	models, _, err := s.listProviderManageCatalogModelsWithQuery(r, provider, "")
+	return models, err
+}
+
+func (s *Server) listProviderManageCatalogModelsWithQuery(r *http.Request, provider modelManageProvider, query string) ([]api.ModelInfo, bool, error) {
 	if provider.IsCloud() {
 		models, err := s.listCloudModelCatalog(r.Context(), requestWantsModelRefresh(r))
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return putHotModelsFirst(models), nil
+		return putHotModelsFirst(models), false, nil
 	}
-	return listOpenAICompatibleProviderModels(r.Context(), provider.ThirdParty)
+	return listOpenAICompatibleProviderModelsWithQuery(r.Context(), provider.ThirdParty, query)
+}
+
+func filterModelsByQuery(models []api.ModelInfo, query string) []api.ModelInfo {
+	needle := strings.ToLower(strings.TrimSpace(query))
+	if needle == "" {
+		return models
+	}
+	filtered := make([]api.ModelInfo, 0, len(models))
+	for _, model := range models {
+		haystack := strings.ToLower(strings.Join([]string{
+			model.Model,
+			model.DisplayName,
+			model.Label,
+			model.Name,
+			model.Description,
+		}, " "))
+		if strings.Contains(haystack, needle) {
+			filtered = append(filtered, model)
+		}
+	}
+	return filtered
 }
 
 func (s *Server) createCloudProviderModelSelectionForUpdate(r *http.Request, provider modelManageProvider, modelID string, req api.ProviderTagModelUpdateRequest) (config.ProviderModelSelection, bool, error) {

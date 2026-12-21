@@ -17,7 +17,7 @@ import {
   getSettings,
   getLocalAPIKeys,
   getLocalAPIUsage,
-  getProviderManageTags,
+  getProviderManageTagsResult,
   getProviderPools,
   getProviderSelectedTags,
   getProviders,
@@ -80,6 +80,11 @@ const providerFormTestSuccess = signal("");
 const providerDialogStep = signal<"details" | "models">("details");
 const providerModelTarget = signal<ManagedProvider | null>(null);
 const providerModelCatalog = signal<ModelInfo[]>([]);
+const providerModelSearchResults = signal<ModelInfo[] | null>(null);
+const providerModelSearch = signal("");
+const providerModelRemoteSearch = signal(false);
+const providerModelSearching = signal(false);
+const providerModelSearchError = signal("");
 const providerModelSelected = signal<Record<string, boolean>>({});
 const providerModelDisplayNames = signal<Record<string, string>>({});
 const providerModelsLoading = signal(false);
@@ -98,6 +103,8 @@ const providerModelEditError = signal("");
 const providerModelEditSaving = signal(false);
 const providersChangedEvent = "csghub:providers-changed";
 let localAPIUsageRequestID = 0;
+let providerModelSearchRequestID = 0;
+let providerModelSearchTimer: number | undefined;
 
 const providerTypes = [
   { value: "openai", label: "OpenAI Compatible", name: "OpenAI", baseURL: "https://api.openai.com/v1" },
@@ -272,10 +279,41 @@ async function removeLocalKey(id: string) {
   }
 }
 
+function resetProviderModelSearch() {
+  if (providerModelSearchTimer !== undefined) {
+    window.clearTimeout(providerModelSearchTimer);
+    providerModelSearchTimer = undefined;
+  }
+  providerModelSearchRequestID++;
+  providerModelSearch.value = "";
+  providerModelSearchResults.value = null;
+  providerModelRemoteSearch.value = false;
+  providerModelSearching.value = false;
+  providerModelSearchError.value = "";
+}
+
+function visibleProviderModels(): ModelInfo[] {
+  const query = providerModelSearch.value.trim().toLowerCase();
+  if (!query) {
+    return providerModelCatalog.value;
+  }
+  if (providerModelRemoteSearch.value) {
+    return providerModelSearchResults.value ?? [];
+  }
+  return providerModelCatalog.value.filter((model) => {
+    const haystack = [model.model, model.display_name, model.label, model.name, model.description]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(query);
+  });
+}
+
 function openProviderDialog(provider?: ThirdPartyProvider) {
   editingProvider.value = provider || null;
   providerModelTarget.value = provider || null;
   providerDialogStep.value = "details";
+  resetProviderModelSearch();
   providerModelCatalog.value = [];
   providerModelSelected.value = {};
   providerModelDisplayNames.value = {};
@@ -295,6 +333,7 @@ function openProviderModelsDialog(provider: ManagedProvider) {
 	editingProvider.value = null;
 	providerModelTarget.value = provider;
 	providerDialogStep.value = "models";
+	resetProviderModelSearch();
 	providerModelCatalog.value = [];
 	providerModelSelected.value = {};
 	providerModelDisplayNames.value = {};
@@ -309,6 +348,7 @@ function closeProviderDialog() {
   editingProvider.value = null;
   providerModelTarget.value = null;
   providerDialogStep.value = "details";
+  resetProviderModelSearch();
   providerModelCatalog.value = [];
   providerModelSelected.value = {};
   providerModelDisplayNames.value = {};
@@ -402,11 +442,12 @@ async function loadProviderDialogModels(provider: ManagedProvider, defaultModelI
   providerModelsLoading.value = true;
   providerModelsError.value = "";
   try {
-    const [catalog, selected] = await Promise.all([
-      getProviderManageTags(provider.id),
-			getProviderSelectedTags(provider.id),
+    const [catalogResp, selected] = await Promise.all([
+      getProviderManageTagsResult(provider.id),
+      getProviderSelectedTags(provider.id),
     ]);
-		const selectedIDs = new Set(selected.map((model) => model.origin || model.model));
+    const catalog = catalogResp.models;
+    const selectedIDs = new Set(selected.map((model) => model.origin || model.model));
     const defaultNames = Object.fromEntries(catalog.map((model) => [model.model, defaultProviderModelDisplayName(model)] as const));
     const selectedDisplayNames = Object.fromEntries(selected.flatMap((model) => {
       const displayName = defaultProviderModelDisplayName(model).trim();
@@ -414,18 +455,60 @@ async function loadProviderDialogModels(provider: ManagedProvider, defaultModelI
       return displayName && displayName !== defaultName ? [[model.model, displayName] as const] : [];
     }));
     providerModelCatalog.value = catalog;
+    providerModelRemoteSearch.value = catalogResp.remoteSearch;
+    providerModelSearchResults.value = null;
     providerModelSelected.value = Object.fromEntries(
       catalog.map((model) => [model.model, selectedIDs.has(model.model) || model.model === defaultModelID]),
     );
     providerModelDisplayNames.value = selectedDisplayNames;
   } catch (err: any) {
     providerModelCatalog.value = [];
+    providerModelRemoteSearch.value = false;
+    providerModelSearchResults.value = null;
     providerModelSelected.value = {};
     providerModelDisplayNames.value = {};
     providerModelsError.value = err?.message || t("settings.providerModelsLoadFailed");
   } finally {
     providerModelsLoading.value = false;
   }
+}
+
+function changeProviderModelSearch(value: string) {
+  providerModelSearch.value = value;
+  providerModelSearchError.value = "";
+  if (providerModelSearchTimer !== undefined) {
+    window.clearTimeout(providerModelSearchTimer);
+    providerModelSearchTimer = undefined;
+  }
+  const requestID = ++providerModelSearchRequestID;
+  const query = value.trim();
+  if (!query || !providerModelRemoteSearch.value) {
+    providerModelSearchResults.value = null;
+    providerModelSearching.value = false;
+    return;
+  }
+  const target = providerModelTarget.value;
+  if (!target) {
+    providerModelSearching.value = false;
+    return;
+  }
+  providerModelSearching.value = true;
+  providerModelSearchTimer = window.setTimeout(async () => {
+    providerModelSearchTimer = undefined;
+    try {
+      const resp = await getProviderManageTagsResult(target.id, { q: query });
+      if (requestID !== providerModelSearchRequestID) return;
+      providerModelSearchResults.value = resp.models;
+    } catch (err: any) {
+      if (requestID !== providerModelSearchRequestID) return;
+      providerModelSearchResults.value = [];
+      providerModelSearchError.value = err?.message || t("settings.providerModelsSearchFailed");
+    } finally {
+      if (requestID === providerModelSearchRequestID) {
+        providerModelSearching.value = false;
+      }
+    }
+  }, 250);
 }
 
 async function testProviderForm() {
@@ -527,12 +610,24 @@ async function saveProviderModels() {
   providerModelsSaving.value = true;
   providerModelsError.value = "";
   try {
-    const selected: ProviderTagModelSelection[] = providerModelCatalog.value
-      .filter((model) => providerModelSelected.value[model.model])
-      .map((model) => ({
-        model: model.model,
-        display_name: (providerModelDisplayNames.value[model.model] || "").trim() || undefined,
-      }));
+    const seen = new Set<string>();
+    const selectedIDs: string[] = [];
+    for (const model of providerModelCatalog.value) {
+      if (providerModelSelected.value[model.model] && !seen.has(model.model)) {
+        seen.add(model.model);
+        selectedIDs.push(model.model);
+      }
+    }
+    for (const modelID of Object.keys(providerModelSelected.value)) {
+      if (providerModelSelected.value[modelID] && !seen.has(modelID)) {
+        seen.add(modelID);
+        selectedIDs.push(modelID);
+      }
+    }
+    const selected: ProviderTagModelSelection[] = selectedIDs.map((modelID) => ({
+      model: modelID,
+      display_name: (providerModelDisplayNames.value[modelID] || "").trim() || undefined,
+    }));
     await replaceProviderManageTags(provider.id, selected);
     await fetchProviderOptions();
     notifyProvidersChanged();
@@ -540,6 +635,7 @@ async function saveProviderModels() {
     editingProvider.value = null;
     providerModelTarget.value = null;
     providerDialogStep.value = "details";
+    resetProviderModelSearch();
   } catch (err: any) {
     providerModelsError.value = err?.message || t("settings.providerModelsSaveFailed");
   } finally {
@@ -555,16 +651,18 @@ function toggleProviderModel(modelID: string, checked: boolean) {
 }
 
 function selectAllProviderModels() {
+  const models = visibleProviderModels();
   providerModelSelected.value = {
     ...providerModelSelected.value,
-    ...Object.fromEntries(providerModelCatalog.value.map((model) => [model.model, true])),
+    ...Object.fromEntries(models.map((model) => [model.model, true])),
   };
 }
 
 function invertProviderModels() {
+  const models = visibleProviderModels();
   providerModelSelected.value = {
     ...providerModelSelected.value,
-    ...Object.fromEntries(providerModelCatalog.value.map((model) => [model.model, !providerModelSelected.value[model.model]])),
+    ...Object.fromEntries(models.map((model) => [model.model, !providerModelSelected.value[model.model]])),
   };
 }
 
@@ -697,6 +795,11 @@ export function AIGateway() {
         testSuccess={providerFormTestSuccess.value}
         modelTarget={providerModelTarget.value}
         modelCatalog={providerModelCatalog.value}
+        visibleModels={visibleProviderModels()}
+        modelSearch={providerModelSearch.value}
+        modelRemoteSearch={providerModelRemoteSearch.value}
+        modelsSearching={providerModelSearching.value}
+        modelsSearchError={providerModelSearchError.value}
         modelSelected={providerModelSelected.value}
         modelDisplayNames={providerModelDisplayNames.value}
         modelsLoading={providerModelsLoading.value}
@@ -706,6 +809,7 @@ export function AIGateway() {
         onTest={() => void testProviderForm()}
         onSave={() => void saveProviderForm()}
         onSaveModels={() => void saveProviderModels()}
+        onChangeModelSearch={changeProviderModelSearch}
         onToggleModel={toggleProviderModel}
         onSelectAllModels={selectAllProviderModels}
         onInvertModels={invertProviderModels}
@@ -1571,6 +1675,11 @@ function ProviderDialog({
   testSuccess,
   modelTarget,
   modelCatalog,
+  visibleModels,
+  modelSearch,
+  modelRemoteSearch,
+  modelsSearching,
+  modelsSearchError,
   modelSelected,
   modelDisplayNames,
   modelsLoading,
@@ -1580,6 +1689,7 @@ function ProviderDialog({
   onTest,
   onSave,
   onSaveModels,
+  onChangeModelSearch,
   onToggleModel,
   onSelectAllModels,
   onInvertModels,
@@ -1604,8 +1714,13 @@ function ProviderDialog({
   saving: boolean;
   testing: boolean;
   testSuccess: string;
-	modelTarget: ManagedProvider | null;
+  modelTarget: ManagedProvider | null;
   modelCatalog: ModelInfo[];
+  visibleModels: ModelInfo[];
+  modelSearch: string;
+  modelRemoteSearch: boolean;
+  modelsSearching: boolean;
+  modelsSearchError: string;
   modelSelected: Record<string, boolean>;
   modelDisplayNames: Record<string, string>;
   modelsLoading: boolean;
@@ -1615,6 +1730,7 @@ function ProviderDialog({
   onTest: () => void;
   onSave: () => void;
   onSaveModels: () => void;
+  onChangeModelSearch: (value: string) => void;
   onToggleModel: (modelID: string, checked: boolean) => void;
   onSelectAllModels: () => void;
   onInvertModels: () => void;
@@ -1629,7 +1745,7 @@ function ProviderDialog({
   if (!open) return null;
   return (
     <div class="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/40 px-4" onClick={onClose}>
-      <div class="w-full max-w-lg rounded-2xl bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
+      <div role="dialog" aria-modal="true" class="w-full max-w-lg rounded-2xl bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div class="border-b border-gray-100 px-6 py-5">
           <h2 class="text-lg font-semibold text-gray-900">
             {step === "models" ? t("settings.providerModelsTitle") : editing ? t("settings.providerEditTitle") : t("settings.providerAddTitle")}
@@ -1753,47 +1869,88 @@ function ProviderDialog({
               <p class="text-sm text-gray-500">{modelsError || t("settings.providerModelsEmpty")}</p>
             ) : (
               <div class="space-y-3">
-                <div class="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={onSelectAllModels}
-                    class="rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs text-gray-700 transition-colors hover:bg-gray-50"
-                  >
-                    {t("settings.providerModelsSelectAll")}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onInvertModels}
-                    class="rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs text-gray-700 transition-colors hover:bg-gray-50"
-                  >
-                    {t("settings.providerModelsInvert")}
-                  </button>
+                <div class="flex items-center gap-2">
+                  <div class="relative flex-1">
+                    <input
+                      type="text"
+                      class="w-full rounded-lg border border-gray-200 px-3 py-2 pr-8 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      value={modelSearch}
+                      onInput={(e) => onChangeModelSearch((e.target as HTMLInputElement).value)}
+                      placeholder={t("settings.providerModelsSearchPlaceholder")}
+                      aria-label={t("settings.providerModelsSearchPlaceholder")}
+                    />
+                    {modelSearch && (
+                      <button
+                        type="button"
+                        onClick={() => onChangeModelSearch("")}
+                        aria-label={t("settings.providerModelsSearchClear")}
+                        class="absolute right-2 top-1/2 -translate-y-1/2 rounded px-1 text-sm text-gray-400 hover:bg-gray-100 hover:text-gray-700"
+                      >
+                        ×
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={onSelectAllModels}
+                      disabled={modelsSearching || visibleModels.length === 0}
+                      class="rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs text-gray-700 transition-colors hover:bg-gray-50 disabled:opacity-50"
+                    >
+                      {t("settings.providerModelsSelectAll")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onInvertModels}
+                      disabled={modelsSearching || visibleModels.length === 0}
+                      class="rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs text-gray-700 transition-colors hover:bg-gray-50 disabled:opacity-50"
+                    >
+                      {t("settings.providerModelsInvert")}
+                    </button>
+                  </div>
+                  <span class="text-xs text-gray-400">
+                    {modelsSearching
+                      ? t("settings.providerModelsSearching")
+                      : modelRemoteSearch
+                        ? t("settings.providerModelsSearchRemote")
+                        : t("settings.providerModelsSearchLocal")}
+                  </span>
                 </div>
                 <div class="max-h-80 space-y-2 overflow-y-auto pr-1">
-                  {modelCatalog.map((model) => (
-                    <div key={model.model} class="flex items-start gap-3 rounded-lg border border-gray-100 px-3 py-2 hover:bg-gray-50">
-                      <input
-                        type="checkbox"
-                        checked={!!modelSelected[model.model]}
-                        onChange={(e) => onToggleModel(model.model, (e.target as HTMLInputElement).checked)}
-                        class="mt-1 h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
-                      />
-                      <span class="min-w-0 flex-1">
-                        <span class="flex min-w-0 flex-wrap items-center gap-1.5">
-                          <span class="truncate text-sm font-medium text-gray-900">{modelHotIcon(model)}{providerModelLabel(model)}</span>
-                          <ProviderModelModalityBadges model={model} showPipelineTag showInputs showOutputs />
-                        </span>
-                        <span class="block truncate text-xs text-gray-500">{model.model}</span>
+                  {modelsSearching ? (
+                    <p class="py-6 text-center text-sm text-gray-500">{t("settings.providerModelsSearching")}</p>
+                  ) : modelsSearchError ? (
+                    <p class="py-6 text-center text-sm text-red-600">{modelsSearchError}</p>
+                  ) : visibleModels.length === 0 ? (
+                    <p class="py-6 text-center text-sm text-gray-500">{t("settings.providerModelsSearchNoMatches")}</p>
+                  ) : (
+                    visibleModels.map((model) => (
+                      <div key={model.model} class="flex items-start gap-3 rounded-lg border border-gray-100 px-3 py-2 hover:bg-gray-50">
                         <input
-                          class="mt-2 w-full rounded-md border border-gray-200 px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:bg-gray-50 disabled:text-gray-400"
-                          value={modelDisplayNames[model.model] || ""}
-                          disabled={!modelSelected[model.model]}
-                          onInput={(e) => onChangeModelDisplayName(model.model, (e.target as HTMLInputElement).value)}
-                          placeholder={t("settings.providerModelDisplayNamePlaceholder")}
+                          type="checkbox"
+                          checked={!!modelSelected[model.model]}
+                          onChange={(e) => onToggleModel(model.model, (e.target as HTMLInputElement).checked)}
+                          class="mt-1 h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
                         />
-                      </span>
-                    </div>
-                  ))}
+                        <span class="min-w-0 flex-1">
+                          <span class="flex min-w-0 flex-wrap items-center gap-1.5">
+                            <span class="truncate text-sm font-medium text-gray-900">{modelHotIcon(model)}{providerModelLabel(model)}</span>
+                            <ProviderModelModalityBadges model={model} showPipelineTag showInputs showOutputs />
+                          </span>
+                          <span class="block truncate text-xs text-gray-500">{model.model}</span>
+                          <input
+                            class="mt-2 w-full rounded-md border border-gray-200 px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:bg-gray-50 disabled:text-gray-400"
+                            value={modelDisplayNames[model.model] || ""}
+                            disabled={!modelSelected[model.model]}
+                            onInput={(e) => onChangeModelDisplayName(model.model, (e.target as HTMLInputElement).value)}
+                            placeholder={t("settings.providerModelDisplayNamePlaceholder")}
+                          />
+                        </span>
+                      </div>
+                    ))
+                  )}
                 </div>
               </div>
             )}

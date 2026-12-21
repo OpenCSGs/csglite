@@ -1330,11 +1330,23 @@ export async function getProviderSelectedTags(provider: string): Promise<ModelIn
   return data.models || [];
 }
 
-export async function getProviderManageTags(provider: string, category?: string): Promise<ModelInfo[]> {
+export async function getProviderManageTagsResult(
+  provider: string,
+  options?: { category?: string; q?: string },
+): Promise<{ models: ModelInfo[]; remoteSearch: boolean }> {
   const query = new URLSearchParams({ provider });
-  if (category?.trim()) query.set("category", category.trim());
-  const data = await fetchJSON<{ models: ModelInfo[] }>(`/api/tags/manage?${query}`);
-  return data.models || [];
+  if (options?.category?.trim()) query.set("category", options.category.trim());
+  if (options?.q?.trim()) query.set("q", options.q.trim());
+  const data = await fetchJSON<{ models: ModelInfo[]; remote_search?: boolean }>(`/api/tags/manage?${query}`);
+  return {
+    models: data.models || [],
+    remoteSearch: Boolean(data.remote_search),
+  };
+}
+
+export async function getProviderManageTags(provider: string, category?: string): Promise<ModelInfo[]> {
+  const result = await getProviderManageTagsResult(provider, { category });
+  return result.models;
 }
 
 export async function replaceProviderManageTags(provider: string, models: ProviderTagModelSelection[], category?: string): Promise<ModelInfo[]> {

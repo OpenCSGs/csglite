@@ -228,6 +228,14 @@
                 "speech_recognition"
               ]
             }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Optional search keyword. Providers with upstream search support (such as OpenRouter) query the provider directly; other providers filter the catalog server-side by model ID, name, or description.",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -16089,6 +16097,10 @@
             "items": {
               "$ref": "#/components/schemas/ModelInfo"
             }
+          },
+          "remote_search": {
+            "type": "boolean",
+            "description": "Set to true on `/api/tags/manage` when the provider supports upstream server-side model search via `q`."
           }
         }
       },
