@@ -15,7 +15,11 @@ type openCSGRegistry struct {
 }
 
 func NewOpenCSG(baseURL, token string) Registry {
-	return &openCSGRegistry{client: csghub.NewClient(baseURL, token)}
+	return NewOpenCSGWithClient(csghub.NewClient(baseURL, token))
+}
+
+func NewOpenCSGWithClient(client *csghub.Client) Registry {
+	return &openCSGRegistry{client: client}
 }
 
 func (r *openCSGRegistry) Source() Source { return SourceOpenCSG }

@@ -4,8 +4,6 @@ import (
 	"context"
 	"net/http"
 	"time"
-
-	"github.com/opencsgs/csglite/internal/csghub"
 )
 
 type cloudAccountBalance struct {
@@ -19,13 +17,13 @@ type cloudAccountBalance struct {
 func (s *Server) handleCloudAccountBalance(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	serverURL, token, _, _ := s.cloudCredentialsSnapshot()
-	if token == "" {
+	if token == "" && !s.hasActiveOAuthSession() {
 		writeError(w, http.StatusUnauthorized, "Community login required.")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
-	client := csghub.NewClient(serverURL, token)
+	client := s.newCSGHubClient()
 	user, err := client.GetCurrentUser(ctx)
 	if err != nil || user == nil {
 		writeError(w, http.StatusUnauthorized, "Community login expired. Please sign in again.")

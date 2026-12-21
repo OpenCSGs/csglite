@@ -243,7 +243,7 @@ func (s *Server) transcribeCloudAudio(ctx context.Context, req api.OpenAIAudioTr
 	if err != nil {
 		return nil, err
 	}
-	resp, err := http.DefaultClient.Do(httpReq)
+	resp, err := s.cloudInferenceHTTPClient().Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("cloud audio transcription request failed: %w", err)
 	}
@@ -290,7 +290,7 @@ func (s *Server) streamCloudAudioTranscription(w http.ResponseWriter, ctx contex
 	if err != nil {
 		return false, err
 	}
-	resp, err := http.DefaultClient.Do(httpReq)
+	resp, err := s.cloudInferenceHTTPClient().Do(httpReq)
 	if err != nil {
 		return false, fmt.Errorf("cloud audio transcription request failed: %w", err)
 	}

@@ -171,14 +171,14 @@ func (s *Server) fetchLicenseCloudStatus(ctx context.Context) api.LicenseCloudSt
 	if state := s.license.State(); state.Source == "env" {
 		out.EnvManaged = true
 	}
-	token := strings.TrimSpace(s.cfg.Token)
-	if token == "" {
+	_, token, _, _ := s.cloudCredentialsSnapshot()
+	if token == "" && !s.hasActiveOAuthSession() {
 		out.Reason = licenseCodeLoginRequired
 		return out
 	}
 	out.LoggedIn = true
 
-	status, err := csghub.NewClient(s.cfg.ServerURL, token).CsgliteStatus(ctx)
+	status, err := s.newCSGHubClient().CsgliteStatus(ctx)
 	if err != nil {
 		switch classifyLicenseFailure(err) {
 		case licenseFailureUnauthorized:
@@ -233,13 +233,13 @@ func (s *Server) handleLicenseCloudImport(w http.ResponseWriter, r *http.Request
 		writeLicenseError(w, http.StatusConflict, "license is managed by environment", licenseCodeEnvManaged, 0, 0)
 		return
 	}
-	token := strings.TrimSpace(s.cfg.Token)
-	if token == "" {
+	_, token, _, _ := s.cloudCredentialsSnapshot()
+	if token == "" && !s.hasActiveOAuthSession() {
 		writeLicenseError(w, http.StatusUnauthorized, "login required", licenseCodeLoginRequired, 0, 0)
 		return
 	}
 
-	client := csghub.NewClient(s.cfg.ServerURL, token)
+	client := s.newCSGHubClient()
 	status, err := client.CsgliteStatus(ctx)
 	if err != nil {
 		s.writeCloudFailure(w, err, "cloud license status")

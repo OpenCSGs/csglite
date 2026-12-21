@@ -99,7 +99,7 @@ func (s *Server) handleMarketplaceModels(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	client := csghub.NewClient(s.cfg.ServerURL, s.cfg.Token)
+	client := s.newCSGHubClient()
 	registry, err := modelregistry.New(s.cfg, artifactSource)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -256,7 +256,7 @@ func (s *Server) handleMarketplaceModelExtras(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	client := csghub.NewClient(s.cfg.ServerURL, s.cfg.Token)
+	client := s.newCSGHubClient()
 	extras, err := client.GetRepoExtras(r.Context(), repoIDs)
 	if err != nil {
 		writeError(w, marketplaceErrorStatus(err), err.Error())

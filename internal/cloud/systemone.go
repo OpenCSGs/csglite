@@ -50,18 +50,31 @@ func (s *Service) SystemOne(ctx context.Context, apiKey, model string, body []by
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/v1/systemone", bytes.NewReader(payload))
-	if err != nil {
-		return nil, fmt.Errorf("creating systemone request: %w", err)
+	send := func(token string) (*http.Response, error) {
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/v1/systemone", bytes.NewReader(payload))
+		if reqErr != nil {
+			return nil, fmt.Errorf("creating systemone request: %w", reqErr)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		return systemOneClient.Do(req)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	if token := strings.TrimSpace(apiKey); token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	resp, err := systemOneClient.Do(req)
+	token := strings.TrimSpace(apiKey)
+	resp, err := send(token)
 	if err != nil {
 		return nil, fmt.Errorf("posting systemone request: %w", err)
+	}
+	if resp.StatusCode == http.StatusUnauthorized && token != "" && ctx.Err() == nil {
+		if refreshed := s.resolveInferenceRetryToken(ctx, token); refreshed != "" && refreshed != token {
+			_ = resp.Body.Close()
+			resp, err = send(refreshed)
+			if err != nil {
+				return nil, fmt.Errorf("posting systemone request: %w", err)
+			}
+		}
 	}
 	defer resp.Body.Close()
 

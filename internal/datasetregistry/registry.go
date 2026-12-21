@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/opencsgs/csglite/internal/cloudauth"
 	"github.com/opencsgs/csglite/internal/config"
 	"github.com/opencsgs/csglite/internal/csghub"
 	artifactregistry "github.com/opencsgs/csglite/internal/registry"
@@ -52,7 +53,14 @@ func New(cfg *config.Config, source Source) (Registry, error) {
 	}
 	switch source {
 	case SourceOpenCSG:
-		return NewOpenCSG(cfg.ServerURL, cfg.Token), nil
+		if strings.TrimSpace(cfg.Token) != "" {
+			return NewOpenCSG(cfg.ServerURL, cfg.Token), nil
+		}
+		if mgr, mgrErr := cloudauth.DefaultManager(); mgrErr == nil {
+			provider := mgr.TokenProvider(cfg.ServerURL, "")
+			return NewOpenCSGWithTokenProvider(mgr.NewCSGHubClient(cfg), provider), nil
+		}
+		return NewOpenCSG(cfg.ServerURL, ""), nil
 	case SourceHuggingFace:
 		return NewHuggingFace(
 			config.ResolveHuggingFaceEndpoint(cfg.HuggingFaceEndpoint),

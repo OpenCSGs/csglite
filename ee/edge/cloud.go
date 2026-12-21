@@ -45,37 +45,97 @@ type envelope struct {
 	Total int             `json:"total"`
 }
 
+func (m *Manager) resolveCloudAuth(ctx context.Context, rejected string) (gatewayURL, token, account string, err error) {
+	if authHost, ok := m.host.(CloudAuthHost); ok {
+		gatewayURL, token, account, err = authHost.CloudAuth(ctx, rejected)
+		if err != nil {
+			return "", "", "", err
+		}
+		token = strings.TrimSpace(token)
+		if account == "" && token != "" {
+			account = accountFingerprint(token)
+		}
+		return gatewayURL, token, account, nil
+	}
+	gatewayURL, token = m.host.Cloud()
+	token = strings.TrimSpace(token)
+	if rejected != "" {
+		return gatewayURL, "", "", nil
+	}
+	if token != "" {
+		account = accountFingerprint(token)
+	}
+	return gatewayURL, token, account, nil
+}
+
+// resolveCloudIdentity returns the current gateway URL and stable account
+// identity without triggering network token refreshes, so periodic heartbeats
+// detect sign-out or account switches without disconnecting on OAuth token
+// rotations for the same user.
+func (m *Manager) resolveCloudIdentity() (gatewayURL, account string) {
+	if authHost, ok := m.host.(CloudAuthHost); ok {
+		gatewayURL, account = authHost.CloudIdentity()
+		if account != "" {
+			return gatewayURL, account
+		}
+	}
+	gatewayURL, token := m.host.Cloud()
+	token = strings.TrimSpace(token)
+	if token != "" {
+		account = accountFingerprint(token)
+	}
+	return gatewayURL, account
+}
+
 // call sends one request to the gateway's edge API as the signed-in user
 // and returns the response data.
 func (m *Manager) call(ctx context.Context, method, path string, query url.Values, body any) (json.RawMessage, int, error) {
-	gatewayURL, token := m.host.Cloud()
-	if strings.TrimSpace(token) == "" {
+	gatewayURL, token, _, err := m.resolveCloudAuth(ctx, "")
+	if err != nil {
+		return nil, 0, err
+	}
+	if token == "" {
 		return nil, 0, errSignedOut
 	}
-	var reader io.Reader
+	var payload []byte
 	if body != nil {
-		data, err := json.Marshal(body)
+		payload, err = json.Marshal(body)
 		if err != nil {
 			return nil, 0, err
 		}
-		reader = bytes.NewReader(data)
 	}
 	u := strings.TrimRight(gatewayURL, "/") + path
 	if len(query) > 0 {
 		u += "?" + query.Encode()
 	}
-	req, err := http.NewRequestWithContext(ctx, method, u, reader)
-	if err != nil {
-		return nil, 0, err
+	doReq := func(bearer string) (*http.Response, error) {
+		var reader io.Reader
+		if payload != nil {
+			reader = bytes.NewReader(payload)
+		}
+		req, reqErr := http.NewRequestWithContext(ctx, method, u, reader)
+		if reqErr != nil {
+			return nil, reqErr
+		}
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		req.Header.Set("Accept", "application/json")
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		return m.client.Do(req)
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Accept", "application/json")
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := m.client.Do(req)
+	resp, err := doReq(token)
 	if err != nil {
 		return nil, 0, fmt.Errorf("reach gateway: %w", err)
+	}
+	if resp.StatusCode == http.StatusUnauthorized && ctx.Err() == nil {
+		if _, refreshed, _, refreshErr := m.resolveCloudAuth(ctx, token); refreshErr == nil && refreshed != "" && refreshed != token {
+			_ = resp.Body.Close()
+			resp, err = doReq(refreshed)
+			if err != nil {
+				return nil, 0, fmt.Errorf("reach gateway: %w", err)
+			}
+		}
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
@@ -144,6 +204,9 @@ func accountFingerprint(userToken string) string {
 // it has none there yet or another account signed in since.
 func (m *Manager) ensureRegistered(ctx context.Context, gatewayURL, userToken string) (string, error) {
 	account := accountFingerprint(userToken)
+	if _, _, stableAccount, err := m.resolveCloudAuth(ctx, ""); err == nil && stableAccount != "" {
+		account = stableAccount
+	}
 	m.mu.Lock()
 	cred := *m.credential(gatewayURL)
 	m.mu.Unlock()
@@ -227,7 +290,10 @@ func (m *Manager) Submit(ctx context.Context, req SubmitRequest) (json.RawMessag
 	if selected.CoveredByService {
 		return nil, ErrUseModelService
 	}
-	gatewayURL, userToken := m.host.Cloud()
+	gatewayURL, userToken, _, err := m.resolveCloudAuth(ctx, "")
+	if err != nil {
+		return nil, err
+	}
 	if _, err := m.ensureRegistered(ctx, gatewayURL, userToken); err != nil {
 		return nil, err
 	}

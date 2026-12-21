@@ -12487,12 +12487,31 @@
         "tags": [
           "Cloud"
         ],
-        "summary": "Start browser SSO for the current Lite instance",
+        "summary": "Start browser login (OAuth 2.1 or legacy SSO) for the current Lite instance",
         "operationId": "startCloudBrowserLogin",
-        "description": "Requires console administrator access. Returns the platform authorization URL with the initiating instance callback encoded in state, and sets a ten-minute HttpOnly SameSite=Lax nonce cookie. Uses the same flow on local, LAN and public browser consoles.",
+        "description": "Requires console administrator access. When callback_mode is \"loopback\" or in desktop mode, probes whether the target CSGHub server has OAuth 2.1 enabled for csglite and returns an OAuth 2.1 PKCE authorization URL (falling back to legacy Casdoor SSO when OAuth is unavailable). Remote browser consoles use the state-bound SSO callback with a ten-minute HttpOnly SameSite=Lax nonce cookie.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "callback_mode": {
+                    "type": "string",
+                    "enum": [
+                      "loopback"
+                    ],
+                    "description": "Optional callback mode hint for local browser and desktop callers."
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
-            "description": "SSO URL and browser binding cookie",
+            "description": "Authorization URL and active login mode",
             "content": {
               "application/json": {
                 "schema": {
@@ -12501,6 +12520,13 @@
                     "login_url": {
                       "type": "string",
                       "format": "uri"
+                    },
+                    "auth_mode": {
+                      "type": "string",
+                      "enum": [
+                        "oauth",
+                        "token"
+                      ]
                     }
                   }
                 }
@@ -12508,16 +12534,47 @@
             }
           },
           "400": {
-            "description": "Invalid origin"
+            "description": "Invalid origin or request body"
+          },
+          "403": {
+            "description": "Loopback callback_mode is limited to local requests"
+          },
+          "409": {
+            "description": "Community or credentials changed while starting login"
           },
           "429": {
             "description": "Too many pending logins"
           },
           "502": {
             "description": "Community SSO is unavailable"
+          }
+        }
+      }
+    },
+    "/api/cloud/auth/reload": {
+      "post": {
+        "tags": [
+          "CloudAuth"
+        ],
+        "summary": "Reload OpenCSG cloud credentials from disk",
+        "operationId": "reloadCloudAuth",
+        "description": "Reloads cloud credentials persisted by the CLI (including OAuth sessions) without accepting credentials in the request body, invalidates cloud caches, and returns the updated authentication status.",
+        "responses": {
+          "200": {
+            "description": "Updated authentication status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudAuthStatus"
+                }
+              }
+            }
           },
-          "409": {
-            "description": "Community or credentials changed while starting login"
+          "403": {
+            "description": "Forbidden for unauthenticated remote callers"
+          },
+          "500": {
+            "description": "Failed to read or parse configuration from disk"
           }
         }
       }

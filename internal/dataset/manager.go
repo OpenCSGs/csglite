@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/opencsgs/csglite/internal/cloudauth"
 	"github.com/opencsgs/csglite/internal/config"
 	"github.com/opencsgs/csglite/internal/csghub"
 	"github.com/opencsgs/csglite/internal/datasetregistry"
@@ -449,5 +450,5 @@ func safeDatasetSubPath(subPath string) (string, error) {
 }
 
 func (m *Manager) Client() *csghub.Client {
-	return csghub.NewClient(m.cfg.ServerURL, m.cfg.Token)
+	return cloudauth.NewCSGHubClient(m.cfg)
 }

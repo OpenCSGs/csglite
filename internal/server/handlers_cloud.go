@@ -92,7 +92,18 @@ func (s *Server) saveCloudAccessTokenLocked(token string) error {
 	}
 	s.cloudLoginRevision++
 	clear(s.cloudLoginAttempts)
-	s.refreshCloudCredentials()
+	s.clearPendingOAuthAttemptsLocked()
+	if s.cloudAuth != nil {
+		delCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		prevOAuth, delErr := s.cloudAuth.DeleteSession(delCtx)
+		cancel()
+		if delErr != nil {
+			log.Printf("cloud auth: clearing superseded OAuth session: %v", delErr)
+		} else if prevOAuth != nil {
+			go s.cloudAuth.RevokeSessionBestEffort(context.Background(), prevOAuth)
+		}
+	}
+	s.refreshCloudCredentialsWithToken(token)
 	// A fresh login is the second write-off trigger: a license imported while
 	// offline can now be reported. The server context lets shutdown cancel an
 	// in-flight report, as it does for the startup scan.
@@ -148,7 +159,9 @@ func (s *Server) handleCloudAuthTokenDelete(w http.ResponseWriter, r *http.Reque
 	}
 	s.cloudLoginRevision++
 	clear(s.cloudLoginAttempts)
+	s.clearPendingOAuthAttemptsLocked()
 	s.cloudLoginMu.Unlock()
+	s.revokeAndClearOAuthBestEffort(r.Context())
 	s.refreshCloudCredentials()
 
 	writeJSON(w, http.StatusOK, s.cloudAuthStatus(r.Context()))
@@ -202,8 +215,14 @@ func (s *Server) handleCloudAPIKeyDelete(w http.ResponseWriter, r *http.Request)
 // Inference resolves the current account's key per request. Invalidate the
 // related model, marketplace and license caches together after credentials change.
 func (s *Server) refreshCloudCredentials() {
+	_, token, _, _ := s.cloudCredentialsSnapshot()
+	s.refreshCloudCredentialsWithToken(token)
+}
+
+func (s *Server) refreshCloudCredentialsWithToken(token string) {
 	if s.cloud != nil {
-		s.cloud.SetAccessToken(s.cfg.Token)
+		s.cloud.SetAccessToken(token)
+		s.cloud.InvalidateChatModels()
 	}
 	clearMarketplaceCache()
 	clearMarketplaceLocalInferenceCache()
@@ -231,9 +250,14 @@ func (s *Server) cloudAuthStatus(ctx context.Context) cloudAuthStatus {
 	serverURL, token, apiKey, _ := s.cloudCredentialsSnapshot()
 	displayURL := cloudDisplayURL(serverURL)
 	loginURL := communityLoginURLForServer(ctx, serverURL)
+	oauthMode := token == "" && s.hasActiveOAuthSession()
 
+	authMode := "token"
+	if oauthMode {
+		authMode = "oauth"
+	}
 	status := cloudAuthStatus{
-		AuthMode:       "token",
+		AuthMode:       authMode,
 		LoginURL:       loginURL,
 		AccessTokenURL: displayURL + "/settings/access-token",
 		RechargeURL:    displayURL + "/settings/recharge-payment",
@@ -243,14 +267,20 @@ func (s *Server) cloudAuthStatus(ctx context.Context) cloudAuthStatus {
 		status.APIKeySource = "manual"
 		status.APIKeyPrefix = apiKeyDisplayPrefix(apiKey)
 	}
-	status.HasToken = token != ""
+	status.HasToken = token != "" || oauthMode
 	if !status.HasToken {
 		return status
 	}
 
-	client := csghub.NewClient(serverURL, token)
+	client := s.newCSGHubClient()
 	user, err := client.GetCurrentUser(ctx)
 	if err != nil || user == nil {
+		// If an OAuth refresh failed with invalid_grant, the manager cleared
+		// cloud_oauth.json; reflect the signed-out state immediately.
+		if oauthMode && !s.hasActiveOAuthSession() {
+			status.AuthMode = "token"
+			status.HasToken = false
+		}
 		return status
 	}
 
@@ -263,6 +293,11 @@ func (s *Server) cloudAuthStatus(ctx context.Context) cloudAuthStatus {
 		UUID:     strings.TrimSpace(user.UUID),
 	}
 	if !status.HasAPIKey {
+		if oauthMode {
+			status.HasAPIKey = true
+			status.APIKeySource = "oauth"
+			return status
+		}
 		builtinKey, err := s.builtinCloudAPIKey(ctx, client, user)
 		if err != nil {
 			if errors.Is(err, csghub.ErrBuiltinAPIKeyMasked) || errors.Is(err, csghub.ErrBuiltinAPIKeyNotFound) {
@@ -442,7 +477,7 @@ func (s *Server) newCloudEngine(ctx context.Context, modelID string) (inference.
 		baseURL = s.cloud.BaseURL()
 	}
 	modelID = s.resolveCloudOriginalModelID(modelID)
-	return inference.NewOpenAIEngine(baseURL, modelID, apiKey), nil
+	return inference.NewOpenAIEngineWithHTTPClient(baseURL, modelID, apiKey, s.cloudInferenceHTTPClient()), nil
 }
 
 func (s *Server) hasCloudCredential() bool {
@@ -450,7 +485,7 @@ func (s *Server) hasCloudCredential() bool {
 		return false
 	}
 	_, token, apiKey, _ := s.cloudCredentialsSnapshot()
-	return s.cfg.IsCloudProviderEnabled() && (apiKey != "" || token != "")
+	return s.cfg.IsCloudProviderEnabled() && (apiKey != "" || token != "" || s.hasActiveOAuthSession())
 }
 
 func (s *Server) cloudAPIKey(ctx context.Context) (string, error) {
@@ -465,6 +500,13 @@ func (s *Server) cloudAPIKey(ctx context.Context) (string, error) {
 		return apiKey, nil
 	}
 	if token == "" {
+		if s.hasActiveOAuthSession() {
+			accessToken, err := s.cloudBearerToken(ctx, "")
+			if err != nil || strings.TrimSpace(accessToken) == "" {
+				return "", inference.NewHTTPStatusError(http.StatusUnauthorized, "OpenCSG login expired or token is invalid. Please log in again.")
+			}
+			return accessToken, nil
+		}
 		return "", inference.NewHTTPStatusError(http.StatusUnauthorized, "Cloud login required. Please sign in to OpenCSG or save an API Key.")
 	}
 	client := csghub.NewClient(serverURL, token)

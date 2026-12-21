@@ -815,3 +815,83 @@ func TestManagerLifecycleWaitsForDrain(t *testing.T) {
 		})
 	}
 }
+
+type oauthFakeHost struct {
+	*fakeHost
+	mu        sync.Mutex
+	accountID string
+	refreshed string
+}
+
+func (h *oauthFakeHost) CloudAuth(ctx context.Context, rejected string) (string, string, string, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if rejected != "" && h.refreshed != "" && rejected != h.refreshed {
+		h.token = h.refreshed
+	}
+	return h.gateway, h.token, h.accountID, nil
+}
+
+func (h *oauthFakeHost) CloudIdentity() (string, string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.gateway, h.accountID
+}
+
+func TestEdgeOAuthTokenRotationPreservesIdentityAndRetries401(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Header.Get("Authorization") == "Bearer oauth-at-1" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"msg":"token expired"}`))
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer oauth-at-2" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte(`{"msg":"OK","data":{"balance":100}}`))
+	}))
+	defer srv.Close()
+
+	host := &oauthFakeHost{
+		fakeHost:  &fakeHost{gateway: srv.URL, token: "oauth-at-1"},
+		accountID: "oauth:uuid-alice",
+		refreshed: "oauth-at-2",
+	}
+	m, err := New(host, t.TempDir(), "studio")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gw1, id1 := m.resolveCloudIdentity()
+	if gw1 != srv.URL || id1 != "oauth:uuid-alice" {
+		t.Fatalf("resolveCloudIdentity() = (%q, %q)", gw1, id1)
+	}
+
+	// Calling Balance with an expired token triggers a single 401 refresh retry.
+	data, err := m.Balance(context.Background())
+	if err != nil {
+		t.Fatalf("Balance() after 401 refresh error = %v", err)
+	}
+	if calls.Load() != 2 || string(data) != `{"balance":100}` {
+		t.Fatalf("calls=%d data=%q, want 2 and balance payload", calls.Load(), data)
+	}
+
+	// After token rotation for the same user, identity remains unchanged so
+	// live Edge tunnels do not disconnect on 30-minute access_token rotation.
+	_, id2 := m.resolveCloudIdentity()
+	if id2 != id1 {
+		t.Fatalf("identity changed across same-user OAuth rotation: %q -> %q", id1, id2)
+	}
+
+	// Signing out or switching accounts immediately changes identity.
+	host.mu.Lock()
+	host.accountID = ""
+	host.token = ""
+	host.mu.Unlock()
+	if _, idOut := m.resolveCloudIdentity(); idOut != "" {
+		t.Fatalf("expected empty identity after logout, got %q", idOut)
+	}
+}

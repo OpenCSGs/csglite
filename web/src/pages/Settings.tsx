@@ -1251,6 +1251,9 @@ function OpenCSGServiceFields() {
           placeholder={t("settings.accessTokenPlaceholder")}
           onTokenChange={setToken}
         />
+        {auth?.auth_mode === "oauth" && auth.authenticated && (
+          <p class="text-xs text-gray-500">{t("settings.oauthConnectedHint")}</p>
+        )}
         {accessTokenURL && (
           <a href={accessTokenURL} target="_blank" rel="noopener noreferrer" class="inline-block text-xs text-indigo-600 hover:underline" onClick={async (event) => {
             if (!desktopMode.value) return;

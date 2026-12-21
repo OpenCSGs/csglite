@@ -604,7 +604,7 @@ func (s *Server) generateCloudImage(ctx context.Context, req api.OpenAIImagesGen
 	httpReq.Header.Set("Accept", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+apiKey)
 
-	resp, err := http.DefaultClient.Do(httpReq)
+	resp, err := s.cloudInferenceHTTPClient().Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("cloud image generation request failed: %w", err)
 	}
@@ -647,7 +647,7 @@ func (s *Server) generateCloudImageEdit(ctx context.Context, req imageInferenceR
 	httpReq.Header.Set("Accept", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+apiKey)
 
-	resp, err := http.DefaultClient.Do(httpReq)
+	resp, err := s.cloudInferenceHTTPClient().Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("cloud image edit request failed: %w", err)
 	}

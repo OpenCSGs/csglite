@@ -29,10 +29,11 @@ const (
 )
 
 type Client struct {
-	baseURL   string
-	token     string
-	userAgent string
-	client    *http.Client
+	baseURL       string
+	token         string
+	tokenProvider csghub.TokenProvider
+	userAgent     string
+	client        *http.Client
 }
 
 func NewClient(baseURL, token, userAgent string) Client {
@@ -47,8 +48,50 @@ func NewClient(baseURL, token, userAgent string) Client {
 	}
 }
 
+func NewClientWithTokenProvider(baseURL string, provider csghub.TokenProvider, userAgent string) Client {
+	c := NewClient(baseURL, "", userAgent)
+	c.tokenProvider = provider
+	return c
+}
+
 func (c Client) BaseURL() string { return c.baseURL }
 func (c Client) Token() string   { return c.token }
+
+func (c Client) resolveToken(ctx context.Context, rejected string) (string, error) {
+	if c.tokenProvider != nil {
+		tok, err := c.tokenProvider(ctx, rejected)
+		return strings.TrimSpace(tok), err
+	}
+	if rejected != "" {
+		return "", nil
+	}
+	return c.token, nil
+}
+
+func (c Client) doWithAuthRetry(httpClient *http.Client, req *http.Request) (*http.Response, error) {
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusUnauthorized && c.tokenProvider != nil && req.Context().Err() == nil && (req.Body == nil || req.GetBody != nil) {
+		if rejected, ok := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer "); ok && rejected != "" {
+			if next, refreshErr := c.resolveToken(req.Context(), rejected); refreshErr == nil && next != "" && next != rejected {
+				_ = resp.Body.Close()
+				retry := req.Clone(req.Context())
+				if req.GetBody != nil {
+					body, bodyErr := req.GetBody()
+					if bodyErr != nil {
+						return nil, bodyErr
+					}
+					retry.Body = body
+				}
+				retry.Header.Set("Authorization", "Bearer "+next)
+				return httpClient.Do(retry)
+			}
+		}
+	}
+	return resp, nil
+}
 
 func (c Client) NewRequest(ctx context.Context, method, requestURL string) (*http.Request, error) {
 	req, err := http.NewRequestWithContext(ctx, method, requestURL, nil)
@@ -57,8 +100,12 @@ func (c Client) NewRequest(ctx context.Context, method, requestURL string) (*htt
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", c.userAgent)
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
+	tok, err := c.resolveToken(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	return req, nil
 }
@@ -68,7 +115,7 @@ func (c Client) GetJSON(ctx context.Context, requestURL string, out any) (http.H
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.client.Do(req)
+	resp, err := c.doWithAuthRetry(c.client, req)
 	if err != nil {
 		return nil, fmt.Errorf("request failed: %w", err)
 	}
@@ -88,7 +135,7 @@ func (c Client) GetText(ctx context.Context, requestURL string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	resp, err := c.client.Do(req)
+	resp, err := c.doWithAuthRetry(c.client, req)
 	if err != nil {
 		return "", fmt.Errorf("request failed: %w", err)
 	}
@@ -217,7 +264,7 @@ func (c Client) DownloadOnceWithOptions(ctx context.Context, requestURL, destPat
 	if existingSize > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", existingSize))
 	}
-	resp, err := (&http.Client{Timeout: 0}).Do(req)
+	resp, err := c.doWithAuthRetry(&http.Client{Timeout: 0}, req)
 	if err != nil {
 		return fmt.Errorf("download request failed: %w", err)
 	}

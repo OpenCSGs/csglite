@@ -97,6 +97,15 @@ type Host interface {
 	Version() string
 }
 
+// CloudAuthHost is optionally implemented by Host to supply a stable account
+// identity (such as an immutable OAuth user UUID) and refreshable Bearer
+// credentials so short-lived OAuth access token rotations do not trigger node
+// re-registration, tunnel disconnects, or 401 failures.
+type CloudAuthHost interface {
+	CloudAuth(ctx context.Context, rejectedToken string) (gatewayURL, token, accountID string, err error)
+	CloudIdentity() (gatewayURL, accountID string)
+}
+
 // State values reported by Status.
 const (
 	StateDisabled   = "disabled"
@@ -423,7 +432,10 @@ var (
 
 // session runs one tunnel until it ends.
 func (m *Manager) session(ctx context.Context, draining <-chan struct{}) error {
-	gatewayURL, token := m.host.Cloud()
+	gatewayURL, token, account, err := m.resolveCloudAuth(ctx, "")
+	if err != nil {
+		return err
+	}
 	if strings.TrimSpace(token) == "" {
 		return errSignedOut
 	}
@@ -482,8 +494,8 @@ func (m *Manager) session(ctx context.Context, draining <-chan struct{}) error {
 	go func() {
 		defer workers.Done()
 		m.heartbeat(ctx, mux, control, heartbeat, func() bool {
-			gw, tk := m.host.Cloud()
-			if gatewayKey(gw) != gatewayKey(gatewayURL) || tk != token {
+			gw, curAccount := m.resolveCloudIdentity()
+			if gatewayKey(gw) != gatewayKey(gatewayURL) || curAccount == "" || curAccount != account {
 				changed.Store(true)
 				return true
 			}
