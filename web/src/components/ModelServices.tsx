@@ -30,7 +30,7 @@ export function ModelServices({ providers, catalogRequest, onCatalogOpened, onCh
   const [error, setError] = useState("");
   const [refreshError, setRefreshError] = useState("");
   const [search, setSearch] = useState("");
-  const [showUnavailable, setShowUnavailable] = useState(false);
+  const [showUnavailable, setShowUnavailable] = useState(true);
   const [draft, setDraft] = useState<ProviderPool | null>(null);
   const [source, setSource] = useState("local");
   const [catalog, setCatalog] = useState<ModelInfo[]>([]);
@@ -190,7 +190,7 @@ export function ModelServices({ providers, catalogRequest, onCatalogOpened, onCh
       <div><h2 class="font-semibold text-gray-900">{t("services.title")}</h2><p class="mt-1 max-w-2xl text-sm leading-6 text-gray-500">{t("services.description")}</p></div>
       <button class={primaryClass} onClick={() => edit()}>{t("services.create")}</button>
     </div>
-    <div class="flex flex-wrap gap-3 p-5"><input class={`${inputClass} min-w-48 flex-1`} value={search} onInput={e => setSearch(e.currentTarget.value)} placeholder={t("services.search")} aria-label={t("services.search")} /><select class="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-700" aria-label={t("services.visibility")} value={showUnavailable ? "all" : "available"} onChange={event => setShowUnavailable(event.currentTarget.value === "all")}><option value="available">{t("services.availableOnly")}</option><option value="all">{t("services.allServices")}</option></select></div>
+    <div class="flex flex-wrap gap-3 p-5"><input class={`${inputClass} min-w-48 flex-1`} value={search} onInput={e => setSearch(e.currentTarget.value)} placeholder={t("services.search")} aria-label={t("services.search")} /><select class="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-700" aria-label={t("services.visibility")} value={showUnavailable ? "all" : "available"} onChange={event => setShowUnavailable(event.currentTarget.value === "all")}><option value="all">{t("services.allServices")}</option><option value="available">{t("services.availableOnly")}</option></select></div>
     {(error || refreshError) && <p role="alert" class="px-5 pb-4 text-sm text-red-600">{error || refreshError}</p>}
     {loading ? <p class="p-8 text-center text-sm text-gray-500">{t("services.loading")}</p> : !filtered.length ? <div class="p-10 text-center"><p class="font-medium text-gray-700">{t(services.length ? "services.noMatches" : "services.empty")}</p><p class="mt-2 text-sm text-gray-500">{t("services.emptyHint")}</p></div> : <div class="overflow-x-auto px-5 pb-5"><table class="w-full text-left text-sm">
       <thead class="border-b text-xs text-gray-400"><tr>{["modelID", "sources", "policy", "state", "actions"].map(key => <th class="px-3 py-3" key={key}>{t(`services.${key}`)}</th>)}</tr></thead>

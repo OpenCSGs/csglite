@@ -353,3 +353,61 @@ it("lets ModelServices search OpenRouter and add typesafe/jev-1.16 as a typed-de
   expect(saved?.category).toBe("decision");
   expect(saved?.members[0]).toMatchObject({ source: "provider:or1", model: "typesafe/jev-1.16" });
 });
+
+it("defaults ModelServices to showing all services including disabled ones", async () => {
+  const fetch = vi.mocked(globalThis.fetch);
+  const originalFetch = fetch.getMockImplementation()!;
+  fetch.mockImplementation(async (input, init) => {
+    const url = new URL(String(input), "http://localhost");
+    if (url.pathname === "/api/provider-pools") {
+      return Response.json({
+        pools: [
+          {
+            id: "p-enabled",
+            name: "Enabled Service",
+            model: "enabled-model",
+            enabled: true,
+            policy: "weighted",
+            members: [{ id: "m1", source: "local", model: "enabled-model" }],
+            source_states: { m1: "configured" },
+          },
+          {
+            id: "p-disabled",
+            name: "Disabled Service",
+            model: "disabled-model",
+            enabled: false,
+            policy: "weighted",
+            members: [{ id: "m2", source: "local", model: "disabled-model" }],
+            source_states: { m2: "configured" },
+          },
+        ],
+      });
+    }
+    return originalFetch(input, init);
+  });
+
+  await act(() => render(<ModelServices
+    providers={[]}
+    catalogRequest={{ source: "local", serial: 0 }}
+    onCatalogOpened={() => {}}
+    onChanged={async () => {}}
+  />, container));
+
+  const visibility = await vi.waitFor(() => {
+    const select = container.querySelector<HTMLSelectElement>('select[aria-label="Service visibility"]');
+    expect(select).not.toBeNull();
+    return select!;
+  });
+  expect(visibility.value).toBe("all");
+  await vi.waitFor(() => {
+    expect(container.textContent).toContain("enabled-model");
+    expect(container.textContent).toContain("disabled-model");
+  });
+
+  await act(() => {
+    visibility.value = "available";
+    visibility.dispatchEvent(new Event("change"));
+  });
+  expect(container.textContent).toContain("enabled-model");
+  expect(container.textContent).not.toContain("disabled-model");
+});
