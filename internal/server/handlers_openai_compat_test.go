@@ -543,3 +543,118 @@ func TestEdgeInferenceHandlerStructuredPlanConcurrentRequests(t *testing.T) {
 		t.Fatalf("handled %d requests, want 4", seen)
 	}
 }
+
+func TestHandleOpenAIChatCompletionsToolModePreservesRefusal(t *testing.T) {
+	const refusalText = "I cannot help with that."
+	upstreamBody := `{"id":"chatcmpl-refusal","object":"chat.completion","created":123,"model":"test/model","choices":[{"index":0,"message":{"role":"assistant","content":null,"refusal":"I cannot help with that."},"finish_reason":"stop"}]}`
+
+	newServer := func() *Server {
+		engine := &rawResponseChatEngine{
+			do: func(map[string]interface{}) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(upstreamBody)),
+				}, nil
+			},
+		}
+		s := newTestServerWithConfig(t, &config.Config{ModelDir: t.TempDir()})
+		s.engines["test/model"] = &managedEngine{engine: engine, numCtx: 8192, numParallel: 1}
+		return s
+	}
+
+	t.Run("non-streaming", func(t *testing.T) {
+		s := newServer()
+		reqBody := `{"model":"test/model","source":"local","messages":[{"role":"user","content":"do something unsafe"}],"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}],"stream":false}`
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(reqBody))
+		w := httptest.NewRecorder()
+		s.handleOpenAIChatCompletions(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+		}
+		var resp struct {
+			Choices []struct {
+				Message map[string]interface{} `json:"message"`
+			} `json:"choices"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal response: %v", err)
+		}
+		if len(resp.Choices) != 1 {
+			t.Fatalf("choices len = %d, want 1", len(resp.Choices))
+		}
+		if got := resp.Choices[0].Message["refusal"]; got != refusalText {
+			t.Fatalf("choices[0].message.refusal = %#v, want %q", got, refusalText)
+		}
+	})
+
+	t.Run("streaming", func(t *testing.T) {
+		s := newServer()
+		reqBody := `{"model":"test/model","source":"local","messages":[{"role":"user","content":"do something unsafe"}],"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}],"stream":true}`
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(reqBody))
+		w := httptest.NewRecorder()
+		s.handleOpenAIChatCompletions(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+		}
+		var sawRefusal bool
+		for _, line := range strings.Split(w.Body.String(), "\n") {
+			line = strings.TrimSpace(line)
+			if !strings.HasPrefix(line, "data: ") {
+				continue
+			}
+			payload := strings.TrimPrefix(line, "data: ")
+			if payload == "[DONE]" {
+				continue
+			}
+			var chunk struct {
+				Choices []struct {
+					Delta map[string]interface{} `json:"delta"`
+				} `json:"choices"`
+			}
+			if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
+				t.Fatalf("unmarshal SSE chunk %q: %v", payload, err)
+			}
+			if len(chunk.Choices) > 0 && chunk.Choices[0].Delta["refusal"] == refusalText {
+				sawRefusal = true
+			}
+		}
+		if !sawRefusal {
+			t.Fatalf("expected SSE stream to emit refusal delta %q; body=%s", refusalText, w.Body.String())
+		}
+	})
+
+	t.Run("multi-turn request forwarding", func(t *testing.T) {
+		var capturedBody map[string]interface{}
+		engine := &rawResponseChatEngine{
+			do: func(body map[string]interface{}) (*http.Response, error) {
+				capturedBody = body
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(upstreamBody)),
+				}, nil
+			},
+		}
+		s := newTestServerWithConfig(t, &config.Config{ModelDir: t.TempDir()})
+		s.engines["test/model"] = &managedEngine{engine: engine, numCtx: 8192, numParallel: 1}
+
+		reqBody := `{"model":"test/model","source":"local","messages":[{"role":"user","content":"do something unsafe"},{"role":"assistant","content":null,"refusal":"I cannot help with that."},{"role":"user","content":"okay, something safe"}],"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}],"stream":false}`
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(reqBody))
+		w := httptest.NewRecorder()
+		s.handleOpenAIChatCompletions(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+		}
+		msgs, ok := capturedBody["messages"].([]map[string]interface{})
+		if !ok || len(msgs) != 3 {
+			t.Fatalf("proxied messages = %#v, want 3 messages", capturedBody["messages"])
+		}
+		if msgs[1]["role"] != "assistant" || msgs[1]["content"] != nil || msgs[1]["refusal"] != refusalText {
+			t.Fatalf("proxied assistant history message = %#v, want role=assistant, content=nil, refusal=%q", msgs[1], refusalText)
+		}
+	})
+}
