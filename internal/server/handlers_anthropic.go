@@ -22,12 +22,12 @@ func (s *Server) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var req api.AnthropicMessageRequest
-	if err := json.Unmarshal(body, &req); err != nil {
+	if err := unmarshalJSONPreserveNumbers(body, &req); err != nil {
 		writeAnthropicError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 	var rawReq map[string]interface{}
-	if err := json.Unmarshal(body, &rawReq); err != nil {
+	if err := unmarshalJSONPreserveNumbers(body, &rawReq); err != nil {
 		writeAnthropicError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
