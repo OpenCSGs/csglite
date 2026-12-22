@@ -17,6 +17,7 @@ import (
 	"github.com/opencsgs/csglite/internal/config"
 	"github.com/opencsgs/csglite/internal/inference"
 	"github.com/opencsgs/csglite/internal/model"
+	"github.com/opencsgs/csglite/internal/observability"
 	"github.com/opencsgs/csglite/pkg/api"
 )
 
@@ -817,6 +818,147 @@ func TestTryNativeAnthropicMessagesStreamRecordsUpstreamUsage(t *testing.T) {
 	}
 }
 
+func TestTryNativeAnthropicMessagesRecordsCacheInputTokens(t *testing.T) {
+	tests := []struct {
+		name      string
+		body      string
+		wantInput int64
+		wantOut   int64
+	}{
+		{
+			name:      "read and creation cache tokens",
+			body:      `{"type":"message","content":[{"type":"text","text":"native"}],"usage":{"input_tokens":10,"cache_creation_input_tokens":30,"cache_read_input_tokens":60,"output_tokens":8}}`,
+			wantInput: 100,
+			wantOut:   8,
+		},
+		{
+			name:      "zero uncached input with cache read tokens",
+			body:      `{"type":"message","content":[{"type":"text","text":"native"}],"usage":{"input_tokens":0,"cache_read_input_tokens":500,"output_tokens":5}}`,
+			wantInput: 500,
+			wantOut:   5,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestServer(t)
+			proxy := &nativeAnthropicTestProxy{
+				status:  http.StatusOK,
+				body:    tc.body,
+				headers: http.Header{"Content-Type": {"application/json"}},
+			}
+			req := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			w := httptest.NewRecorder()
+
+			handled, err := s.tryNativeAnthropicMessages(
+				w,
+				req,
+				api.AnthropicMessageRequest{Model: "test/model", Source: "provider:test"},
+				map[string]interface{}{"model": "test/model"},
+				proxy,
+				4,
+			)
+			if err != nil || !handled {
+				t.Fatalf("handled=%v err=%v, want native response handled", handled, err)
+			}
+			state, err := s.apiUsage.List(config.APIUsageListOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(state.Records) != 1 {
+				t.Fatalf("usage records = %#v", state.Records)
+			}
+			record := state.Records[0]
+			wantTotal := tc.wantInput + tc.wantOut
+			if record.InputTokens != tc.wantInput || record.OutputTokens != tc.wantOut || record.TotalTokens != wantTotal {
+				t.Fatalf("usage tokens = input %d output %d total %d, want %d/%d/%d",
+					record.InputTokens, record.OutputTokens, record.TotalTokens,
+					tc.wantInput, tc.wantOut, wantTotal)
+			}
+		})
+	}
+}
+
+func TestTryNativeAnthropicMessagesStreamRecordsCacheInputTokens(t *testing.T) {
+	tests := []struct {
+		name      string
+		usageJSON string
+		deltas    int
+		wantInput int64
+	}{
+		{
+			name:      "read and creation cache tokens",
+			usageJSON: `{"input_tokens":10,"cache_creation_input_tokens":30,"cache_read_input_tokens":60,"output_tokens":1}`,
+			wantInput: 100,
+		},
+		{
+			name:      "creation cache tokens only",
+			usageJSON: `{"input_tokens":10,"cache_creation_input_tokens":200,"output_tokens":1}`,
+			wantInput: 210,
+		},
+		{
+			name:      "stream longer than the usage tail",
+			usageJSON: `{"input_tokens":10,"cache_creation_input_tokens":30,"cache_read_input_tokens":60,"output_tokens":1}`,
+			deltas:    2000,
+			wantInput: 100,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestServer(t)
+			stream := strings.Join([]string{
+				`event: message_start`,
+				`data: {"type":"message_start","message":{"usage":` + tc.usageJSON + `}}`,
+				``,
+				`event: content_block_delta`,
+				`data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}`,
+				``,
+				strings.Repeat(`data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"more"}}`+"\n\n", tc.deltas),
+				`event: message_delta`,
+				`data: {"type":"message_delta","usage":{"output_tokens":9}}`,
+				``,
+				`event: message_stop`,
+				`data: {"type":"message_stop"}`,
+				``,
+			}, "\n")
+			proxy := &nativeAnthropicTestProxy{
+				status:  http.StatusOK,
+				body:    stream,
+				headers: http.Header{"Content-Type": {"text/event-stream"}},
+			}
+			req := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			w := httptest.NewRecorder()
+
+			handled, err := s.tryNativeAnthropicMessages(
+				w,
+				req,
+				api.AnthropicMessageRequest{Model: "test/model", Source: "provider:test", Stream: true},
+				map[string]interface{}{"model": "test/model"},
+				proxy,
+				4,
+			)
+			if err != nil || !handled {
+				t.Fatalf("handled=%v err=%v, want native stream relayed", handled, err)
+			}
+			state, err := s.apiUsage.List(config.APIUsageListOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(state.Records) != 1 {
+				t.Fatalf("usage records = %#v", state.Records)
+			}
+			record := state.Records[0]
+			wantTotal := tc.wantInput + 9
+			if record.InputTokens != tc.wantInput || record.OutputTokens != 9 || record.TotalTokens != wantTotal {
+				t.Fatalf("usage tokens = input %d output %d total %d, want %d/9/%d",
+					record.InputTokens, record.OutputTokens, record.TotalTokens,
+					tc.wantInput, wantTotal)
+			}
+		})
+	}
+}
+
 func TestTryNativeAnthropicMessagesFallsBackOnlyForUnsupportedEndpoint(t *testing.T) {
 	for _, status := range []int{http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
@@ -1287,5 +1429,22 @@ func TestStreamOpenAIChatAsAnthropicToolCallsWithoutIndexOrID(t *testing.T) {
 	}
 	if !strings.Contains(got, `"partial_json":"{\"city\":\"NYC\"}"`) || !strings.Contains(got, `"partial_json":"{\"tz\":\"UTC\"}"`) {
 		t.Fatalf("expected both tool call arguments to stay separate, got:\n%s", got)
+	}
+}
+
+func TestObservabilityAnthropicCacheCreationOnlyUsage(t *testing.T) {
+	s := newTestServer(t)
+	handler := s.observabilityMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"usage":{"input_tokens":10,"cache_creation_input_tokens":200,"output_tokens":8}}`))
+	}))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"test/model"}`)))
+
+	list, err := s.observability.ListRequests(context.Background(), observability.RequestFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Items) != 1 || list.Items[0].InputTokens != 210 {
+		t.Fatalf("observability records = %#v, want one with 210 input tokens", list.Items)
 	}
 }
