@@ -1,7 +1,9 @@
 package server
 
 import (
+	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/opencsgs/csglite/pkg/api"
@@ -365,6 +367,71 @@ func TestResponsesInputPreservesInputImageParts(t *testing.T) {
 	}
 	if messages[1].Content != "text only" {
 		t.Fatalf("text-only inference content = %#v, want plain string", messages[1].Content)
+	}
+}
+
+func TestResponsesInputForwardsToolOutputImages(t *testing.T) {
+	const dataURL = "data:image/png;base64,aGk="
+	call := func(id string) map[string]interface{} {
+		return map[string]interface{}{"type": "function_call", "call_id": id, "name": "view_image", "arguments": "{}"}
+	}
+	output := func(id string, value interface{}) map[string]interface{} {
+		return map[string]interface{}{"type": "function_call_output", "call_id": id, "output": value}
+	}
+	image := []interface{}{map[string]interface{}{"type": "input_image", "image_url": dataURL}}
+	imageMessage := `{"role":"user","content":[{"image_url":{"url":"` + dataURL + `"},"type":"image_url"}]}`
+	assistant := func(ids ...string) string {
+		calls := make([]string, 0, len(ids))
+		for _, id := range ids {
+			calls = append(calls, `{"id":"`+id+`","type":"function","function":{"name":"view_image","arguments":"{}"}}`)
+		}
+		return `{"role":"assistant","content":null,"tool_calls":[` + strings.Join(calls, ",") + `]}`
+	}
+	tool := func(id, content string) string {
+		return `{"role":"tool","content":"` + content + `","tool_call_id":"` + id + `"}`
+	}
+
+	cases := []struct {
+		name  string
+		input interface{}
+		want  []string
+	}{
+		{
+			name: "parallel calls keep tool messages adjacent",
+			input: []interface{}{
+				call("call_1"), call("call_2"),
+				output("call_1", image), output("call_2", "done"),
+			},
+			want: []string{assistant("call_1", "call_2"), tool("call_1", ""), tool("call_2", "done"), imageMessage},
+		},
+		{
+			name: "images precede the next call",
+			input: []interface{}{
+				call("call_1"), output("call_1", image),
+				call("call_2"), output("call_2", "done"),
+			},
+			want: []string{assistant("call_1"), tool("call_1", ""), imageMessage, assistant("call_2"), tool("call_2", "done")},
+		},
+		{
+			name:  "single item input",
+			input: output("call_1", image),
+			want:  []string{tool("call_1", ""), imageMessage},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			messages, err := responsesInputToOpenAIMessages(tc.input)
+			if err != nil {
+				t.Fatalf("responsesInputToOpenAIMessages() error = %v", err)
+			}
+			data, err := json.Marshal(messages)
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			if want := "[" + strings.Join(tc.want, ",") + "]"; string(data) != want {
+				t.Fatalf("messages =\n%s\nwant\n%s", data, want)
+			}
+		})
 	}
 }
 
