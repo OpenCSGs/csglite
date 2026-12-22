@@ -448,6 +448,7 @@ func streamOpenAIChatAsAnthropic(w http.ResponseWriter, body io.Reader) (promptT
 	blockIndex := 0
 	openBlock := ""
 	finishReason := ""
+	sawRefusal := false
 	outputTokens := 0
 	var outputText strings.Builder
 	tools := make(map[int]*anthropicStreamToolCall)
@@ -544,6 +545,12 @@ func streamOpenAIChatAsAnthropic(w http.ResponseWriter, body io.Reader) (promptT
 		}
 		writeTextDelta("thinking", reasoning)
 		writeTextDelta("text", anthropicContentText(delta.Content))
+		if delta.Refusal != "" {
+			if strings.TrimSpace(delta.Refusal) != "" {
+				sawRefusal = true
+			}
+			writeTextDelta("text", delta.Refusal)
+		}
 
 		for position, call := range delta.ToolCalls {
 			var index int
@@ -629,12 +636,16 @@ func streamOpenAIChatAsAnthropic(w http.ResponseWriter, body io.Reader) (promptT
 		stopReason = "max_tokens"
 	case "tool_calls":
 		stopReason = "tool_use"
+	case "content_filter":
+		stopReason = "refusal"
 	default:
 		// content_filter can carry a partial tool call. Do not report tool_use:
 		// clients would execute the truncated arguments. Match non-streaming
 		// anthropicStopReason and the OpenAI cutoff handling in #354.
 		reason := finishReason
-		if len(toolOrder) > 0 && !isCutOffFinishReason(&reason) {
+		if sawRefusal {
+			stopReason = "refusal"
+		} else if len(toolOrder) > 0 && !isCutOffFinishReason(&reason) {
 			stopReason = "tool_use"
 		}
 	}
@@ -1404,6 +1415,12 @@ func anthropicContentBlocksFromOpenAIMessage(msg *api.Message) []api.AnthropicCo
 			Text: text,
 		})
 	}
+	if strings.TrimSpace(msg.Refusal) != "" {
+		blocks = append(blocks, api.AnthropicContentBlock{
+			Type: "text",
+			Text: msg.Refusal,
+		})
+	}
 	for i, call := range msg.ToolCalls {
 		callID := call.ID
 		if strings.TrimSpace(callID) == "" {
@@ -1502,7 +1519,12 @@ func anthropicStopReason(choice api.OpenAIChoice) string {
 		return "tool_use"
 	case "length":
 		return "max_tokens"
+	case "content_filter":
+		return "refusal"
 	default:
+		if choice.Message != nil && strings.TrimSpace(choice.Message.Refusal) != "" {
+			return "refusal"
+		}
 		return "end_turn"
 	}
 }
