@@ -608,10 +608,7 @@ func responsesInputItemToOpenAIMessage(item interface{}, index int) (*api.Messag
 			if role == "" {
 				role = "user"
 			}
-			return &api.Message{
-				Role:    role,
-				Content: responsesMessageContent(role, value["content"]),
-			}, api.ToolCall{}, kind, nil
+			return responsesOpenAIMessage(role, value["content"]), api.ToolCall{}, kind, nil
 		case "reasoning":
 			return &api.Message{
 				Role:             "assistant",
@@ -625,10 +622,7 @@ func responsesInputItemToOpenAIMessage(item interface{}, index int) (*api.Messag
 			}, api.ToolCall{}, kind, nil
 		}
 		if role != "" {
-			return &api.Message{
-				Role:    role,
-				Content: responsesMessageContent(role, value["content"]),
-			}, api.ToolCall{}, "message", nil
+			return responsesOpenAIMessage(role, value["content"]), api.ToolCall{}, "message", nil
 		}
 		text := responsesContentText(value)
 		if text == "" {
@@ -638,6 +632,25 @@ func responsesInputItemToOpenAIMessage(item interface{}, index int) (*api.Messag
 	default:
 		return &api.Message{Role: "user", Content: responsesContentText(value)}, api.ToolCall{}, "message", nil
 	}
+}
+
+// responsesOpenAIMessage converts a role/content item, keeping an assistant
+// refusal part in the Chat Completions refusal field.
+func responsesOpenAIMessage(role string, content interface{}) *api.Message {
+	msg := &api.Message{Role: role, Content: responsesMessageContent(role, content)}
+	if role != "assistant" {
+		return msg
+	}
+	parts, _ := content.([]interface{})
+	for _, item := range parts {
+		if part, ok := item.(map[string]interface{}); ok && stringValue(part["type"]) == "refusal" {
+			msg.Refusal = joinNonEmpty(msg.Refusal, stringValue(part["refusal"]), "\n")
+		}
+	}
+	if msg.Refusal != "" && msg.Content == "" {
+		msg.Content = nil
+	}
+	return msg
 }
 
 func responsesFunctionCallToOpenAIToolCall(value map[string]interface{}, index int) api.ToolCall {
@@ -1004,8 +1017,16 @@ func responsesOutputFromOpenAIChatResponse(resp api.OpenAIChatResponse) ([]inter
 	if reasoning := strings.TrimSpace(openAIMessageReasoning(msg)); reasoning != "" {
 		output = append(output, buildResponsesReasoningItem(fmt.Sprintf("rs_%d", time.Now().UnixNano()), reasoning, "completed"))
 	}
-	if outputText != "" || len(msg.ToolCalls) == 0 {
-		output = append(output, buildResponsesOutputItem(fmt.Sprintf("msg_%d", time.Now().UnixNano()), outputText, "completed"))
+	if outputText != "" || msg.Refusal != "" || len(msg.ToolCalls) == 0 {
+		item := buildResponsesOutputItem(fmt.Sprintf("msg_%d", time.Now().UnixNano()), outputText, "completed")
+		if msg.Refusal != "" {
+			content := item["content"].([]map[string]interface{})
+			if outputText == "" {
+				content = nil
+			}
+			item["content"] = append(content, map[string]interface{}{"type": "refusal", "refusal": msg.Refusal})
+		}
+		output = append(output, item)
 	}
 	for i, call := range msg.ToolCalls {
 		output = append(output, buildResponsesFunctionCallItem(call, i, "completed"))
@@ -1191,67 +1212,69 @@ func writeResponsesToolStream(w http.ResponseWriter, id, modelID string, created
 			})
 		case "message":
 			itemID := stringValue(item["id"])
-			text := ""
-			if content, ok := item["content"].([]map[string]interface{}); ok && len(content) > 0 {
-				text = stringValue(content[0]["text"])
-			} else if content, ok := item["content"].([]interface{}); ok && len(content) > 0 {
-				if first, ok := content[0].(map[string]interface{}); ok {
-					text = stringValue(first["text"])
-				}
+			content, _ := item["content"].([]map[string]interface{})
+			added := buildResponsesOutputItem(itemID, "", "in_progress")
+			if len(content) > 0 && stringValue(content[0]["type"]) == "refusal" {
+				added["content"] = []map[string]interface{}{}
 			}
 			writeResponsesSSE(w, "response.output_item.added", map[string]interface{}{
 				"type":            "response.output_item.added",
 				"sequence_number": nextSequence(),
 				"output_index":    index,
-				"item":            buildResponsesOutputItem(itemID, "", "in_progress"),
+				"item":            added,
 			})
-			writeResponsesSSE(w, "response.content_part.added", map[string]interface{}{
-				"type":            "response.content_part.added",
-				"sequence_number": nextSequence(),
-				"output_index":    index,
-				"content_index":   0,
-				"item_id":         itemID,
-				"part": map[string]interface{}{
-					"type":        "output_text",
-					"text":        "",
-					"annotations": []interface{}{},
-				},
-			})
-			if text != "" {
-				writeResponsesSSE(w, "response.output_text.delta", map[string]interface{}{
-					"type":            "response.output_text.delta",
+			for contentIndex, part := range content {
+				// Text parts stream "text"; refusal parts stream "refusal".
+				event, field := "response.output_text", "text"
+				if stringValue(part["type"]) == "refusal" {
+					event, field = "response.refusal", "refusal"
+				}
+				value := stringValue(part[field])
+				empty := map[string]interface{}{}
+				for key, v := range part {
+					empty[key] = v
+				}
+				empty[field] = ""
+				writeResponsesSSE(w, "response.content_part.added", map[string]interface{}{
+					"type":            "response.content_part.added",
 					"sequence_number": nextSequence(),
 					"output_index":    index,
-					"content_index":   0,
+					"content_index":   contentIndex,
 					"item_id":         itemID,
-					"delta":           text,
+					"part":            empty,
+				})
+				if value != "" {
+					writeResponsesSSE(w, event+".delta", map[string]interface{}{
+						"type":            event + ".delta",
+						"sequence_number": nextSequence(),
+						"output_index":    index,
+						"content_index":   contentIndex,
+						"item_id":         itemID,
+						"delta":           value,
+					})
+				}
+				writeResponsesSSE(w, event+".done", map[string]interface{}{
+					"type":            event + ".done",
+					"sequence_number": nextSequence(),
+					"output_index":    index,
+					"content_index":   contentIndex,
+					"item_id":         itemID,
+					field:             value,
+				})
+				writeResponsesSSE(w, "response.content_part.done", map[string]interface{}{
+					"type":            "response.content_part.done",
+					"sequence_number": nextSequence(),
+					"output_index":    index,
+					"content_index":   contentIndex,
+					"item_id":         itemID,
+					"part":            part,
 				})
 			}
-			writeResponsesSSE(w, "response.output_text.done", map[string]interface{}{
-				"type":            "response.output_text.done",
-				"sequence_number": nextSequence(),
-				"output_index":    index,
-				"content_index":   0,
-				"item_id":         itemID,
-				"text":            text,
-			})
-			writeResponsesSSE(w, "response.content_part.done", map[string]interface{}{
-				"type":            "response.content_part.done",
-				"sequence_number": nextSequence(),
-				"output_index":    index,
-				"content_index":   0,
-				"item_id":         itemID,
-				"part": map[string]interface{}{
-					"type":        "output_text",
-					"text":        text,
-					"annotations": []interface{}{},
-				},
-			})
 			writeResponsesSSE(w, "response.output_item.done", map[string]interface{}{
 				"type":            "response.output_item.done",
 				"sequence_number": nextSequence(),
 				"output_index":    index,
-				"item":            buildResponsesOutputItem(itemID, text, "completed"),
+				"item":            item,
 			})
 		}
 	}
