@@ -181,6 +181,7 @@ func (e *remoteEngine) Chat(ctx context.Context, messages []Message, opts Option
 
 func (e *remoteEngine) handleSSEStream(body io.Reader, onToken TokenCallback) (string, error) {
 	scanner := bufio.NewScanner(body)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxSSELineBytes)
 	var full strings.Builder
 
 	for scanner.Scan() {

@@ -342,12 +342,17 @@ func (e *openAIEngine) Chat(ctx context.Context, messages []Message, opts Option
 	return e.handleJSONResponseWithCacheUsage(resp.Body, collector, opts.OnUsage)
 }
 
+// maxSSELineBytes caps one SSE line from a backend. A single data: event can
+// exceed bufio.Scanner's 64 KiB default.
+const maxSSELineBytes = 8 * 1024 * 1024
+
 func (e *openAIEngine) handleStream(body io.Reader, onToken TokenCallback) (string, error) {
 	return e.handleStreamWithCacheUsage(body, onToken, nil, nil)
 }
 
 func (e *openAIEngine) handleStreamWithCacheUsage(body io.Reader, onToken TokenCallback, collector *CacheUsageCollector, onUsage func(int64, int64)) (string, error) {
 	scanner := bufio.NewScanner(body)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxSSELineBytes)
 	var full strings.Builder
 	reasoningOpen := false
 	sawData, finished := false, false
