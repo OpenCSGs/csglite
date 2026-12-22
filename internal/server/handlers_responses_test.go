@@ -239,6 +239,84 @@ func TestResponsesUsageFromOpenAIDerivesOutputTokens(t *testing.T) {
 	}
 }
 
+func TestResponsesUsageFromOpenAIPartialCounts(t *testing.T) {
+	tests := []struct {
+		name       string
+		usage      api.OpenAIUsage
+		wantInput  int
+		wantOutput int
+		wantTotal  int
+	}{
+		{
+			name:       "prompt and completion without total",
+			usage:      api.OpenAIUsage{PromptTokens: 20, CompletionTokens: 35},
+			wantInput:  20,
+			wantOutput: 35,
+			wantTotal:  55,
+		},
+		{
+			name:       "prompt only without total",
+			usage:      api.OpenAIUsage{PromptTokens: 20},
+			wantInput:  20,
+			wantOutput: estimateAnthropicTokens("short reply"),
+			wantTotal:  20 + estimateAnthropicTokens("short reply"),
+		},
+		{
+			name:       "completion only without total",
+			usage:      api.OpenAIUsage{CompletionTokens: 35},
+			wantInput:  10,
+			wantOutput: 35,
+			wantTotal:  45,
+		},
+		{
+			name:       "prompt equals total",
+			usage:      api.OpenAIUsage{PromptTokens: 20, TotalTokens: 20},
+			wantInput:  20,
+			wantOutput: estimateAnthropicTokens("short reply"),
+			wantTotal:  20 + estimateAnthropicTokens("short reply"),
+		},
+		{
+			name:       "completion equals total",
+			usage:      api.OpenAIUsage{CompletionTokens: 35, TotalTokens: 35},
+			wantInput:  10,
+			wantOutput: 35,
+			wantTotal:  45,
+		},
+		{
+			name:       "input derived from total and completion",
+			usage:      api.OpenAIUsage{CompletionTokens: 35, TotalTokens: 50},
+			wantInput:  15,
+			wantOutput: 35,
+			wantTotal:  50,
+		},
+		{
+			name:       "total below the sum of both sides",
+			usage:      api.OpenAIUsage{PromptTokens: 20, CompletionTokens: 35, TotalTokens: 40},
+			wantInput:  20,
+			wantOutput: 35,
+			wantTotal:  55,
+		},
+		{
+			name:       "all zero falls back to estimates",
+			usage:      api.OpenAIUsage{},
+			wantInput:  10,
+			wantOutput: estimateAnthropicTokens("short reply"),
+			wantTotal:  10 + estimateAnthropicTokens("short reply"),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp := api.OpenAIChatResponse{Usage: tt.usage}
+			usage := responsesUsageFromOpenAI(resp, 10, "short reply")
+			if usage["input_tokens"] != tt.wantInput || usage["output_tokens"] != tt.wantOutput || usage["total_tokens"] != tt.wantTotal {
+				t.Fatalf("usage = %v, want input_tokens=%d, output_tokens=%d, total_tokens=%d",
+					usage, tt.wantInput, tt.wantOutput, tt.wantTotal)
+			}
+		})
+	}
+}
+
 func TestResponsesInputPreservesInputImageParts(t *testing.T) {
 	const dataURL = "data:image/png;base64,iVBORw0KGgo="
 	input := []interface{}{
