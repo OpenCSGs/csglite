@@ -161,13 +161,15 @@ func (s *Server) handleOpenAIAudioTranscriptions(w http.ResponseWriter, r *http.
 }
 
 func (s *Server) streamAudioTranscription(w http.ResponseWriter, r *http.Request, modelID string, eng asr.Engine, req api.OpenAIAudioTranscriptionRequest) {
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
 	var fullText strings.Builder
+	wrote := false
 	err := eng.TranscribeStream(r.Context(), req, func(chunk api.OpenAIAudioTranscriptionResponse) error {
+		if !wrote {
+			setAudioSSEHeaders(w)
+			setRoutedNodeHeaders(w, eng)
+			wrote = true
+		}
 		fullText.WriteString(chunk.Text)
-		setRoutedNodeHeaders(w, eng)
 		writeSSE(w, map[string]interface{}{
 			"text":     chunk.Text,
 			"response": chunk,
@@ -180,14 +182,21 @@ func (s *Server) streamAudioTranscription(w http.ResponseWriter, r *http.Request
 		if !isRoutedEngine(eng) {
 			s.closeASREngine(modelID)
 		}
-		writeSSE(w, map[string]interface{}{
-			"error": err.Error(),
-			"done":  true,
-		})
+		if wrote {
+			writeSSE(w, map[string]interface{}{
+				"error": err.Error(),
+				"done":  true,
+			})
+			return
+		}
+		writeOpenAIInferenceError(w, err)
 		return
 	}
 	s.touchASREngine(modelID)
-	setRoutedNodeHeaders(w, eng)
+	if !wrote {
+		setAudioSSEHeaders(w)
+		setRoutedNodeHeaders(w, eng)
+	}
 	writeSSE(w, map[string]interface{}{
 		"text": fullText.String(),
 		"done": true,

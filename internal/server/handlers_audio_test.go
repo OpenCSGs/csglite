@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/opencsgs/csglite/internal/config"
+	"github.com/opencsgs/csglite/internal/inference"
 	"github.com/opencsgs/csglite/pkg/api"
 )
 
@@ -174,7 +175,119 @@ func TestStreamAudioTranscriptionClosesFailedWorker(t *testing.T) {
 		t.Fatal("expected failed ASR stream worker to be removed from cache")
 	}
 	if !strings.Contains(w.Body.String(), "worker exited") {
-		t.Fatalf("expected SSE error response, got %q", w.Body.String())
+		t.Fatalf("expected error response, got %q", w.Body.String())
+	}
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("expected status 500 before first chunk, got %d body=%q", w.Code, w.Body.String())
+	}
+	if ct := w.Header().Get("Content-Type"); !strings.Contains(ct, "application/json") {
+		t.Fatalf("expected application/json Content-Type before first chunk, got %q", ct)
+	}
+}
+
+type failingRoutedStreamASREngine struct {
+	err error
+}
+
+func (e *failingRoutedStreamASREngine) RoutedNode() (string, string) { return "node-1", "worker" }
+
+func (e *failingRoutedStreamASREngine) Transcribe(context.Context, api.OpenAIAudioTranscriptionRequest) (*api.OpenAIAudioTranscriptionResponse, error) {
+	return nil, errors.New("not used")
+}
+
+func (e *failingRoutedStreamASREngine) TranscribeStream(context.Context, api.OpenAIAudioTranscriptionRequest, func(api.OpenAIAudioTranscriptionResponse) error) error {
+	return e.err
+}
+
+func (e *failingRoutedStreamASREngine) Close() error      { return nil }
+func (e *failingRoutedStreamASREngine) ModelName() string { return "routed-asr" }
+
+type midStreamFailingASREngine struct {
+	chunks []string
+	err    error
+	closed bool
+}
+
+func (e *midStreamFailingASREngine) Transcribe(context.Context, api.OpenAIAudioTranscriptionRequest) (*api.OpenAIAudioTranscriptionResponse, error) {
+	return nil, errors.New("not used")
+}
+
+func (e *midStreamFailingASREngine) TranscribeStream(_ context.Context, _ api.OpenAIAudioTranscriptionRequest, emit func(api.OpenAIAudioTranscriptionResponse) error) error {
+	for _, chunk := range e.chunks {
+		if err := emit(api.OpenAIAudioTranscriptionResponse{Text: chunk}); err != nil {
+			return err
+		}
+	}
+	return e.err
+}
+
+func (e *midStreamFailingASREngine) Close() error {
+	e.closed = true
+	return nil
+}
+
+func (e *midStreamFailingASREngine) ModelName() string { return "test-asr" }
+
+func TestStreamAudioTranscriptionRoutedErrorPreservesStatus(t *testing.T) {
+	modelID := "org/routed-asr"
+	localEngine := &failingStreamASREngine{}
+	routedEngine := &failingRoutedStreamASREngine{
+		err: inference.NewHTTPStatusError(http.StatusBadGateway, "upstream node unavailable"),
+	}
+	s := newTestServerWithConfig(t, &config.Config{
+		ModelDir:   config.ModelDirForStorage(t.TempDir()),
+		DatasetDir: config.DatasetDirForStorage(t.TempDir()),
+	})
+	s.asrEngines[modelID] = &managedASREngine{engine: localEngine}
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/audio/transcriptions", nil)
+	w := httptest.NewRecorder()
+
+	s.streamAudioTranscription(w, req, modelID, routedEngine, api.OpenAIAudioTranscriptionRequest{})
+
+	if w.Code != http.StatusBadGateway {
+		t.Fatalf("expected status 502, got %d body=%q", w.Code, w.Body.String())
+	}
+	if ct := w.Header().Get("Content-Type"); !strings.Contains(ct, "application/json") {
+		t.Fatalf("expected application/json Content-Type, got %q", ct)
+	}
+	if !strings.Contains(w.Body.String(), "upstream node unavailable") {
+		t.Fatalf("expected upstream error message in body, got %q", w.Body.String())
+	}
+	if _, ok := s.asrEngines[modelID]; !ok {
+		t.Fatal("routed failure evicted local ASR engine")
+	}
+}
+
+func TestStreamAudioTranscriptionMidStreamFailureWritesSSEError(t *testing.T) {
+	modelID := "local-asr"
+	engine := &midStreamFailingASREngine{
+		chunks: []string{"partial "},
+		err:    errors.New("worker crashed mid-stream"),
+	}
+	s := newTestServerWithConfig(t, &config.Config{
+		ModelDir:   config.ModelDirForStorage(t.TempDir()),
+		DatasetDir: config.DatasetDirForStorage(t.TempDir()),
+	})
+	s.asrEngines[modelID] = &managedASREngine{engine: engine}
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/audio/transcriptions", nil)
+	w := httptest.NewRecorder()
+
+	s.streamAudioTranscription(w, req, modelID, engine, api.OpenAIAudioTranscriptionRequest{})
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected status 200 after first chunk, got %d body=%q", w.Code, w.Body.String())
+	}
+	if ct := w.Header().Get("Content-Type"); !strings.Contains(ct, "text/event-stream") {
+		t.Fatalf("expected text/event-stream Content-Type, got %q", ct)
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, `"text":"partial "`) || !strings.Contains(body, `"error":"worker crashed mid-stream"`) {
+		t.Fatalf("expected partial chunk and trailing SSE error, got %q", body)
+	}
+	if !engine.closed {
+		t.Fatal("expected failed local ASR worker to be closed")
 	}
 }
 
