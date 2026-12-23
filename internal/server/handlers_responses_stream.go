@@ -35,7 +35,7 @@ func (s *Server) handleOpenAIResponsesProxyStream(
 	opts inference.Options,
 	withTools bool,
 ) {
-	chatReq, err := responsesRequestToOpenAIChatRequest(req)
+	chatReq, toolRegistry, err := responsesRequestToOpenAIChatRequestWithRegistry(req)
 	if err != nil {
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
@@ -71,7 +71,7 @@ func (s *Server) handleOpenAIResponsesProxyStream(
 	// If an upstream ignores stream=true and returns a complete JSON response,
 	// decode and emit it through the existing buffered SSE writer.
 	if contentType := strings.ToLower(resp.Header.Get("Content-Type")); strings.Contains(contentType, "application/json") && !strings.Contains(contentType, "text/event-stream") {
-		s.writeOpenAIResponsesBufferedStream(w, r, req, chatReq, resp, withTools)
+		s.writeOpenAIResponsesBufferedStream(w, r, req, chatReq, resp, withTools, toolRegistry)
 		return
 	}
 
@@ -84,7 +84,7 @@ func (s *Server) handleOpenAIResponsesProxyStream(
 	created := time.Now().Unix()
 	inputTokens := countResponsesTokens(req)
 
-	result := streamOpenAIChatAsResponses(w, r.Context(), id, req.Model, created, inputTokens, resp.Body)
+	result := streamOpenAIChatAsResponses(w, r.Context(), id, req.Model, created, inputTokens, resp.Body, toolRegistry)
 	s.recordResolvedUsage(r, req.Model, req.Source, result.realInputTokens, result.realOutputTokens, inputTokens, result.estimatedOutputTokens)
 }
 
@@ -95,6 +95,7 @@ func (s *Server) writeOpenAIResponsesBufferedStream(
 	chatReq api.OpenAIChatRequest,
 	resp *http.Response,
 	withTools bool,
+	reg *responsesToolRegistry,
 ) {
 	var openAIResp api.OpenAIChatResponse
 	if err := json.NewDecoder(resp.Body).Decode(&openAIResp); err != nil {
@@ -126,7 +127,7 @@ func (s *Server) writeOpenAIResponsesBufferedStream(
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
-	writeResponsesToolStream(w, id, req.Model, created, openAIResp, inputTokens)
+	writeResponsesToolStreamWithRegistry(w, id, req.Model, created, openAIResp, inputTokens, reg)
 	fmt.Fprintf(w, "event: done\ndata: [DONE]\n\n")
 	if f, ok := w.(http.Flusher); ok {
 		f.Flush()
@@ -162,6 +163,7 @@ func streamOpenAIChatAsResponses(
 	created int64,
 	inputTokens int,
 	body io.Reader,
+	reg *responsesToolRegistry,
 ) responsesStreamResult {
 	idSuffix := strings.TrimPrefix(id, "resp_")
 	sequence := 0
@@ -439,13 +441,17 @@ func streamOpenAIChatAsResponses(
 			state.callID = syntheticToolCallID(state.id, index)
 			state.itemID = state.callID
 			state.opened = true
+			namespace, origName := reg.resolve(state.name)
 			item := map[string]interface{}{
 				"id":        state.itemID,
 				"type":      "function_call",
 				"call_id":   state.callID,
-				"name":      state.name,
+				"name":      origName,
 				"arguments": "",
 				"status":    "in_progress",
+			}
+			if namespace != "" {
+				item["namespace"] = namespace
 			}
 			setOutputItem(state.outputIndex, item)
 			writeResponsesSSE(w, "response.output_item.added", map[string]interface{}{
@@ -521,7 +527,7 @@ func streamOpenAIChatAsResponses(
 	}
 
 	if streamErr != nil {
-		snapshotOpenResponsesItems(activeReasoning, activeMessage, tools, setOutputItem, "incomplete")
+		snapshotOpenResponsesItems(activeReasoning, activeMessage, tools, setOutputItem, "incomplete", reg)
 		output := compactResponsesOutputItems(outputItems)
 		writeResponsesSSE(w, "response.failed", map[string]interface{}{
 			"type":            "response.failed",
@@ -571,22 +577,30 @@ func streamOpenAIChatAsResponses(
 		if args == "" && !cutOff {
 			args = "{}"
 		}
+		namespace, origName := reg.resolve(state.name)
 		item := map[string]interface{}{
 			"id":        state.itemID,
 			"type":      "function_call",
 			"call_id":   state.callID,
-			"name":      state.name,
+			"name":      origName,
 			"arguments": args,
 			"status":    itemStatus,
 		}
-		writeResponsesSSE(w, "response.function_call_arguments.done", map[string]interface{}{
+		if namespace != "" {
+			item["namespace"] = namespace
+		}
+		doneArgs := map[string]interface{}{
 			"type":            "response.function_call_arguments.done",
 			"sequence_number": nextSequence(),
 			"item_id":         state.itemID,
 			"output_index":    state.outputIndex,
-			"name":            state.name,
+			"name":            origName,
 			"arguments":       args,
-		})
+		}
+		if namespace != "" {
+			doneArgs["namespace"] = namespace
+		}
+		writeResponsesSSE(w, "response.function_call_arguments.done", doneArgs)
 		writeResponsesSSE(w, "response.output_item.done", map[string]interface{}{
 			"type":            "response.output_item.done",
 			"sequence_number": nextSequence(),
@@ -749,6 +763,7 @@ func snapshotOpenResponsesItems(
 	tools map[int]*responsesStreamToolCall,
 	setOutputItem func(int, map[string]interface{}),
 	status string,
+	reg *responsesToolRegistry,
 ) {
 	if activeReasoning != nil {
 		setOutputItem(activeReasoning.outputIndex, buildResponsesReasoningItem(activeReasoning.itemID, activeReasoning.text.String(), status))
@@ -757,14 +772,19 @@ func snapshotOpenResponsesItems(
 		setOutputItem(activeMessage.outputIndex, buildResponsesOutputItem(activeMessage.itemID, activeMessage.text.String(), status))
 	}
 	for _, state := range sortedOpenedResponsesTools(tools) {
-		setOutputItem(state.outputIndex, map[string]interface{}{
+		namespace, origName := reg.resolve(state.name)
+		item := map[string]interface{}{
 			"id":        state.itemID,
 			"type":      "function_call",
 			"call_id":   state.callID,
-			"name":      state.name,
+			"name":      origName,
 			"arguments": state.arguments.String(),
 			"status":    status,
-		})
+		}
+		if namespace != "" {
+			item["namespace"] = namespace
+		}
+		setOutputItem(state.outputIndex, item)
 	}
 }
 

@@ -677,7 +677,7 @@ func TestHandleOpenAIResponses_StreamClientCancellation(t *testing.T) {
 		_ = pw.Close()
 	}()
 	rec := httptest.NewRecorder()
-	streamOpenAIChatAsResponses(rec, canceledCtx, "resp_cancel", "test/model", 1, 5, pr)
+	streamOpenAIChatAsResponses(rec, canceledCtx, "resp_cancel", "test/model", 1, 5, pr, nil)
 	events := readAllSSEEvents(t, rec.Body.String())
 	if terminals := terminalResponseEvents(events); len(terminals) != 0 {
 		t.Fatalf("canceled stream emitted terminal events: %#v", terminals)
