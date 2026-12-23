@@ -659,6 +659,11 @@ func streamOpenAIChatAsAnthropic(w http.ResponseWriter, body io.Reader) (promptT
 }
 
 func scanOpenAIChatStream(body io.Reader, onChunk func(api.OpenAIChatResponse) error) error {
+	_, err := scanOpenAIChatStreamWithDone(body, onChunk)
+	return err
+}
+
+func scanOpenAIChatStreamWithDone(body io.Reader, onChunk func(api.OpenAIChatResponse) error) (bool, error) {
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 64*1024), 2*1024*1024)
 	dataLines := make([]string, 0, 1)
@@ -693,7 +698,7 @@ func scanOpenAIChatStream(body io.Reader, onChunk func(api.OpenAIChatResponse) e
 		if line == "" {
 			done, err := dispatch()
 			if err != nil || done {
-				return err
+				return done, err
 			}
 			continue
 		}
@@ -702,10 +707,9 @@ func scanOpenAIChatStream(body io.Reader, onChunk func(api.OpenAIChatResponse) e
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return err
+		return false, err
 	}
-	_, err := dispatch()
-	return err
+	return dispatch()
 }
 
 func openAIToolArgumentsDelta(value interface{}) string {
