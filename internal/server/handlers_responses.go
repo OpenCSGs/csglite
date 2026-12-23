@@ -225,6 +225,11 @@ func (s *Server) handleOpenAIResponsesProxy(
 	proxy inference.ChatCompletionProxier,
 	opts inference.Options,
 ) {
+	if req.Stream {
+		s.handleOpenAIResponsesProxyStream(w, r, req, eng, opts, false)
+		return
+	}
+
 	chatReq, err := responsesRequestToOpenAIChatRequest(req)
 	if err != nil {
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
@@ -314,6 +319,10 @@ func (s *Server) handleOpenAIResponsesWithTools(
 	_, ok := eng.(inference.ChatCompletionProxier)
 	if !ok {
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "selected model backend does not support tool calling")
+		return
+	}
+	if req.Stream && !responsesShouldBufferToolStream(req, eng) {
+		s.handleOpenAIResponsesProxyStream(w, r, req, eng, opts, true)
 		return
 	}
 
