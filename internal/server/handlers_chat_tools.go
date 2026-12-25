@@ -1,8 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -348,7 +350,7 @@ func toolArgumentsJSONStringForTool(args interface{}, tool api.Tool) string {
 			return "{}"
 		}
 		var parsed interface{}
-		if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil {
+		if err := unmarshalJSONPreserveNumbers([]byte(trimmed), &parsed); err == nil {
 			if wrapped, ok := toolArgumentObjectFromScalar(parsed, tool); ok {
 				return marshalToolArguments(wrapped)
 			}
@@ -511,10 +513,23 @@ func parseToolArguments(args interface{}) interface{} {
 		return map[string]interface{}{}
 	}
 	var parsed interface{}
-	if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil {
+	if err := unmarshalJSONPreserveNumbers([]byte(trimmed), &parsed); err == nil {
 		return parsed
 	}
 	return s
+}
+
+func unmarshalJSONPreserveNumbers(data []byte, dst interface{}) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	var trailing interface{}
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return fmt.Errorf("unexpected trailing JSON data")
+	}
+	return nil
 }
 
 func defaultToolType(toolType string) string {
@@ -586,7 +601,7 @@ func toolCallsFromJSONText(text string, tools []api.Tool) ([]api.ToolCall, bool)
 
 	for _, candidate := range candidates {
 		var value interface{}
-		if err := json.Unmarshal([]byte(candidate), &value); err != nil {
+		if err := unmarshalJSONPreserveNumbers([]byte(candidate), &value); err != nil {
 			continue
 		}
 		if calls, ok := toolCallsFromStructuredValue(value, tools); ok {
