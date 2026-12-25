@@ -1,5 +1,22 @@
 package api
 
+import "encoding/json"
+
+// AnthropicTopK is top_k on POST /v1/messages. It accepts a positive integer
+// and ignores any other value or JSON type instead of rejecting the request,
+// preserving previous HTTP behavior.
+type AnthropicTopK int
+
+func (k *AnthropicTopK) UnmarshalJSON(data []byte) error {
+	var v int
+	if err := json.Unmarshal(data, &v); err != nil || v <= 0 {
+		*k = 0
+		return nil
+	}
+	*k = AnthropicTopK(v)
+	return nil
+}
+
 type AnthropicMessageRequest struct {
 	Model         string                 `json:"model"`
 	Source        string                 `json:"source,omitempty"`
@@ -11,6 +28,7 @@ type AnthropicMessageRequest struct {
 	Stream        bool                   `json:"stream,omitempty"`
 	Temperature   *float64               `json:"temperature,omitempty"`
 	TopP          *float64               `json:"top_p,omitempty"`
+	TopK          AnthropicTopK          `json:"top_k,omitempty"`
 	StopSequences []string               `json:"stop_sequences,omitempty"`
 	OutputConfig  *AnthropicOutputConfig `json:"output_config,omitempty"`
 }

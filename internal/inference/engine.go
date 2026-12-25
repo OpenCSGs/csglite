@@ -68,6 +68,21 @@ func PrefersNativeAnthropicMessages(eng Engine) bool {
 	return ok && preferer.PrefersNativeAnthropicMessages()
 }
 
+type extendedSamplingParamsSupporter interface {
+	SupportsExtendedSamplingParams() bool
+}
+
+// SupportsExtendedSamplingParams reports whether an engine's OpenAI-compatible
+// Chat Completions backend accepts non-standard sampling parameters such as
+// top_k. Engines that do not declare this capability default to true, while
+// strict third-party OpenAI-compatible engines return false.
+func SupportsExtendedSamplingParams(eng Engine) bool {
+	if supporter, ok := eng.(extendedSamplingParamsSupporter); ok {
+		return supporter.SupportsExtendedSamplingParams()
+	}
+	return true
+}
+
 // EmbeddingsProxier exposes direct access to the underlying
 // OpenAI-compatible /v1/embeddings API.
 type EmbeddingsProxier interface {

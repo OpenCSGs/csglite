@@ -49,6 +49,9 @@ func (s *Server) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 	if req.TopP != nil {
 		opts.TopP = *req.TopP
 	}
+	if req.TopK > 0 {
+		opts.TopK = int(req.TopK)
+	}
 	if req.MaxTokens > 0 {
 		opts.MaxTokens = req.MaxTokens
 	}
@@ -302,7 +305,7 @@ func (s *Server) handleAnthropicMessagesProxy(
 		return
 	}
 
-	reqBody, err := anthropicRequestToProxyBody(req, opts, false)
+	reqBody, err := anthropicRequestToProxyBodyForEngine(req, opts, false, eng)
 	if err != nil {
 		writeAnthropicError(w, http.StatusBadRequest, err.Error())
 		return
@@ -392,7 +395,7 @@ func (s *Server) handleAnthropicMessagesProxyStream(
 	inputTokens int,
 	id string,
 ) {
-	reqBody, err := anthropicRequestToProxyBody(req, opts, true)
+	reqBody, err := anthropicRequestToProxyBodyForEngine(req, opts, true, eng)
 	if err != nil {
 		writeAnthropicError(w, http.StatusBadRequest, err.Error())
 		return
@@ -750,7 +753,7 @@ func (s *Server) handleAnthropicMessagesWithTools(
 		return
 	}
 
-	reqBody, err := anthropicRequestToProxyBody(req, opts, false)
+	reqBody, err := anthropicRequestToProxyBodyForEngine(req, opts, false, eng)
 	if err != nil {
 		writeAnthropicError(w, http.StatusBadRequest, err.Error())
 		return
@@ -944,6 +947,17 @@ func anthropicMessagesToInference(req api.AnthropicMessageRequest) []inference.M
 	return messages
 }
 
+func anthropicRequestToProxyBodyForEngine(req api.AnthropicMessageRequest, opts inference.Options, stream bool, eng inference.Engine) (map[string]interface{}, error) {
+	body, err := anthropicRequestToProxyBody(req, opts, stream)
+	if err != nil {
+		return nil, err
+	}
+	if !inference.SupportsExtendedSamplingParams(eng) {
+		delete(body, "top_k")
+	}
+	return body, nil
+}
+
 func anthropicRequestToProxyBody(req api.AnthropicMessageRequest, opts inference.Options, stream bool) (map[string]interface{}, error) {
 	messages, err := anthropicMessagesToOpenAI(req)
 	if err != nil {
@@ -960,6 +974,9 @@ func anthropicRequestToProxyBody(req api.AnthropicMessageRequest, opts inference
 	}
 	if req.TopP != nil {
 		body["top_p"] = *req.TopP
+	}
+	if req.TopK > 0 {
+		body["top_k"] = int(req.TopK)
 	}
 	if stream {
 		body["stream_options"] = map[string]interface{}{"include_usage": true}

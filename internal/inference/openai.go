@@ -76,6 +76,10 @@ func NewOpenAICompatibleEngineWithHeaders(baseURL, modelName, token string, head
 	}
 }
 
+func (e *openAIEngine) SupportsExtendedSamplingParams() bool {
+	return e.extendedSamplingParams
+}
+
 func openAIChatCompletionsURL(baseURL string) string {
 	return strings.TrimRight(baseURL, "/") + "/v1/chat/completions"
 }
