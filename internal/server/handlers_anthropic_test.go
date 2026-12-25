@@ -1542,3 +1542,106 @@ func TestStreamOpenAIChatAsAnthropic_Refusal(t *testing.T) {
 		}
 	})
 }
+
+func TestAnthropicMessagesToolUsePreservesInt64Precision(t *testing.T) {
+	const exactID = "9007199254740993" // 2^53 + 1; float64 rounds this to 9007199254740992
+
+	t.Run("request history and response tool_use", func(t *testing.T) {
+		var capturedReq map[string]interface{}
+		engine := &delayedAnthropicStreamEngine{
+			body: io.NopCloser(strings.NewReader(`{
+				"id": "chatcmpl_1",
+				"object": "chat.completion",
+				"model": "test/model",
+				"choices": [{
+					"index": 0,
+					"message": {
+						"role": "assistant",
+						"tool_calls": [{
+							"id": "call_resp",
+							"type": "function",
+							"function": {
+								"name": "lookup_order",
+								"arguments": "{\"order_id\":9007199254740993}"
+							}
+						}]
+					},
+					"finish_reason": "tool_calls"
+				}],
+				"usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+			}`)),
+		}
+		s := newAnthropicProxyTestServer(t, engine)
+
+		reqBody := `{
+			"model": "test/model",
+			"source": "local",
+			"max_tokens": 128,
+			"tools": [{
+				"name": "lookup_order",
+				"description": "Look up an order by ID",
+				"input_schema": {"type": "object", "properties": {"order_id": {"type": "integer"}}}
+			}],
+			"messages": [
+				{"role": "user", "content": "check my order"},
+				{"role": "assistant", "content": [{
+					"type": "tool_use",
+					"id": "toolu_hist",
+					"name": "lookup_order",
+					"input": {"order_id": 9007199254740993}
+				}]},
+				{"role": "user", "content": [{
+					"type": "tool_result",
+					"tool_use_id": "toolu_hist",
+					"content": "pending"
+				}]}
+			]
+		}`
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(reqBody))
+		s.handleAnthropicMessages(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body = %s", rec.Code, rec.Body.String())
+		}
+
+		capturedReq = engine.lastReq
+		reqJSON, err := json.Marshal(capturedReq)
+		if err != nil {
+			t.Fatalf("marshal captured request: %v", err)
+		}
+		if !strings.Contains(string(reqJSON), exactID) {
+			t.Fatalf("forwarded OpenAI request lost 64-bit integer precision: %s", string(reqJSON))
+		}
+		if !strings.Contains(rec.Body.String(), `"order_id":`+exactID) {
+			t.Fatalf("Anthropic response lost 64-bit integer precision: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("parseToolArguments and toolArgumentsJSONStringForTool", func(t *testing.T) {
+		parsed := parseToolArguments(`{"order_id":9007199254740993}`)
+		marshaled, err := json.Marshal(parsed)
+		if err != nil {
+			t.Fatalf("marshal parsed: %v", err)
+		}
+		if string(marshaled) != `{"order_id":9007199254740993}` {
+			t.Fatalf("parseToolArguments = %s, want exact 64-bit integer", string(marshaled))
+		}
+
+		tool := api.Tool{
+			Type: "function",
+			Function: api.ToolFunction{
+				Name: "lookup_order",
+				Parameters: map[string]interface{}{
+					"type":       "object",
+					"required":   []interface{}{"order_id"},
+					"properties": map[string]interface{}{"order_id": map[string]interface{}{"type": "integer"}},
+				},
+			},
+		}
+		wrapped := toolArgumentsJSONStringForTool("9007199254740993", tool)
+		if wrapped != `{"order_id":9007199254740993}` {
+			t.Fatalf("toolArgumentsJSONStringForTool = %s, want exact 64-bit integer", wrapped)
+		}
+	})
+}

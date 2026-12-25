@@ -225,6 +225,11 @@ func (s *Server) handleOpenAIResponsesProxy(
 	proxy inference.ChatCompletionProxier,
 	opts inference.Options,
 ) {
+	if req.Stream {
+		s.handleOpenAIResponsesProxyStream(w, r, req, eng, opts, false)
+		return
+	}
+
 	chatReq, err := responsesRequestToOpenAIChatRequest(req)
 	if err != nil {
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
@@ -316,8 +321,12 @@ func (s *Server) handleOpenAIResponsesWithTools(
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "selected model backend does not support tool calling")
 		return
 	}
+	if req.Stream && !responsesShouldBufferToolStream(req, eng) {
+		s.handleOpenAIResponsesProxyStream(w, r, req, eng, opts, true)
+		return
+	}
 
-	chatReq, err := responsesRequestToOpenAIChatRequest(req)
+	chatReq, toolRegistry, err := responsesRequestToOpenAIChatRequestWithRegistry(req)
 	if err != nil {
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
@@ -371,7 +380,7 @@ func (s *Server) handleOpenAIResponsesWithTools(
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Connection", "keep-alive")
-		writeResponsesToolStream(w, id, req.Model, created, openAIResp, inputTokens)
+		writeResponsesToolStreamWithRegistry(w, id, req.Model, created, openAIResp, inputTokens, toolRegistry)
 		fmt.Fprintf(w, "event: done\ndata: [DONE]\n\n")
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
@@ -379,25 +388,31 @@ func (s *Server) handleOpenAIResponsesWithTools(
 		return
 	}
 
-	writeJSON(w, http.StatusOK, buildResponsesToolResponse(id, req.Model, created, openAIResp, inputTokens, "completed"))
+	writeJSON(w, http.StatusOK, buildResponsesToolResponseWithRegistry(id, req.Model, created, openAIResp, inputTokens, "completed", toolRegistry))
 }
 
 func responsesRequestToOpenAIChatRequest(req openAIResponsesRequest) (api.OpenAIChatRequest, error) {
-	messages, err := responsesRequestOpenAIMessages(req)
+	chatReq, _, err := responsesRequestToOpenAIChatRequestWithRegistry(req)
+	return chatReq, err
+}
+
+func responsesRequestToOpenAIChatRequestWithRegistry(req openAIResponsesRequest) (api.OpenAIChatRequest, *responsesToolRegistry, error) {
+	tools, reg := responsesToolsToOpenAIToolsWithRegistry(req.Tools)
+	messages, err := responsesRequestOpenAIMessagesWithRegistry(req, reg)
 	if err != nil {
-		return api.OpenAIChatRequest{}, err
+		return api.OpenAIChatRequest{}, nil, err
 	}
 
 	chatReq := api.OpenAIChatRequest{
 		Model:             req.Model,
 		Messages:          messages,
-		Tools:             responsesToolsToOpenAITools(req.Tools),
+		Tools:             tools,
 		ParallelToolCalls: req.ParallelToolCalls,
 		Temperature:       req.Temperature,
 		TopP:              req.TopP,
 		MaxTokens:         req.MaxOutputTokens,
 	}
-	if toolChoice := responsesToolChoiceToOpenAI(req.ToolChoice); toolChoice != nil {
+	if toolChoice := responsesToolChoiceToOpenAIWithRegistry(req.ToolChoice, reg); toolChoice != nil {
 		chatReq.ToolChoice = toolChoice
 	}
 	if req.Text != nil {
@@ -406,7 +421,7 @@ func responsesRequestToOpenAIChatRequest(req openAIResponsesRequest) (api.OpenAI
 	if effort := responsesReasoningEffortToOpenAI(req.Reasoning); effort != nil {
 		chatReq.ReasoningEffort = effort
 	}
-	return chatReq, nil
+	return chatReq, reg, nil
 }
 
 func responsesReasoningEffortToOpenAI(reasoning interface{}) *string {
@@ -448,7 +463,11 @@ func responsesTextFormatToOpenAI(format map[string]interface{}) map[string]inter
 }
 
 func responsesRequestOpenAIMessages(req openAIResponsesRequest) ([]api.Message, error) {
-	rawMessages, err := responsesInputToOpenAIMessages(req.Input)
+	return responsesRequestOpenAIMessagesWithRegistry(req, nil)
+}
+
+func responsesRequestOpenAIMessagesWithRegistry(req openAIResponsesRequest, reg *responsesToolRegistry) ([]api.Message, error) {
+	rawMessages, err := responsesInputToOpenAIMessagesWithRegistry(req.Input, reg)
 	if err != nil {
 		return nil, err
 	}
@@ -486,6 +505,10 @@ func responsesRequestOpenAIMessages(req openAIResponsesRequest) ([]api.Message, 
 }
 
 func responsesInputToOpenAIMessages(input interface{}) ([]api.Message, error) {
+	return responsesInputToOpenAIMessagesWithRegistry(input, nil)
+}
+
+func responsesInputToOpenAIMessagesWithRegistry(input interface{}, reg *responsesToolRegistry) ([]api.Message, error) {
 	switch value := input.(type) {
 	case nil:
 		return nil, nil
@@ -494,6 +517,7 @@ func responsesInputToOpenAIMessages(input interface{}) ([]api.Message, error) {
 	case []interface{}:
 		messages := make([]api.Message, 0, len(value))
 		pendingToolCalls := make([]api.ToolCall, 0)
+		callAliases := make(map[string]string)
 		pendingReasoning := ""
 		var pendingImages []interface{}
 		flushImages := func() {
@@ -521,7 +545,7 @@ func responsesInputToOpenAIMessages(input interface{}) ([]api.Message, error) {
 			pendingToolCalls = pendingToolCalls[:0]
 		}
 		for idx, item := range value {
-			msg, toolCall, kind, err := responsesInputItemToOpenAIMessage(item, idx)
+			msg, toolCall, kind, err := responsesInputItemToOpenAIMessageWithRegistry(item, idx, reg, callAliases)
 			if err != nil {
 				return nil, err
 			}
@@ -531,6 +555,7 @@ func responsesInputToOpenAIMessages(input interface{}) ([]api.Message, error) {
 				flushImages()
 			}
 			if kind == "function_call" {
+				callAliases[toolCall.ID] = toolCall.Function.Name
 				pendingToolCalls = append(pendingToolCalls, toolCall)
 				continue
 			}
@@ -559,7 +584,7 @@ func responsesInputToOpenAIMessages(input interface{}) ([]api.Message, error) {
 		}
 		return messages, nil
 	case map[string]interface{}:
-		msg, toolCall, kind, err := responsesInputItemToOpenAIMessage(value, 0)
+		msg, toolCall, kind, err := responsesInputItemToOpenAIMessageWithRegistry(value, 0, reg, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -585,6 +610,10 @@ func responsesInputToOpenAIMessages(input interface{}) ([]api.Message, error) {
 }
 
 func responsesInputItemToOpenAIMessage(item interface{}, index int) (*api.Message, api.ToolCall, string, error) {
+	return responsesInputItemToOpenAIMessageWithRegistry(item, index, nil, nil)
+}
+
+func responsesInputItemToOpenAIMessageWithRegistry(item interface{}, index int, reg *responsesToolRegistry, callAliases map[string]string) (*api.Message, api.ToolCall, string, error) {
 	switch value := item.(type) {
 	case nil:
 		return nil, api.ToolCall{}, "", nil
@@ -595,23 +624,30 @@ func responsesInputItemToOpenAIMessage(item interface{}, index int) (*api.Messag
 		kind := stringValue(value["type"])
 		switch kind {
 		case "function_call":
-			call := responsesFunctionCallToOpenAIToolCall(value, index)
+			call := responsesFunctionCallToOpenAIToolCallWithRegistry(value, index, reg)
 			return nil, call, kind, nil
 		case "function_call_output":
+			callID := stringValue(value["call_id"])
+			toolName := stringValue(value["name"])
+			toolNS := stringValue(value["namespace"])
+			if toolName != "" || toolNS != "" {
+				if mapped, ok := callAliases[callID]; ok {
+					toolName = mapped
+				} else if toolName != "" {
+					toolName = reg.wireNameForInput(toolNS, toolName)
+				}
+			}
 			return &api.Message{
 				Role:       "tool",
 				Content:    responsesContentText(value["output"]),
-				ToolCallID: stringValue(value["call_id"]),
-				ToolName:   stringValue(value["name"]),
+				ToolCallID: callID,
+				ToolName:   toolName,
 			}, api.ToolCall{}, kind, nil
 		case "message":
 			if role == "" {
 				role = "user"
 			}
-			return &api.Message{
-				Role:    role,
-				Content: responsesMessageContent(role, value["content"]),
-			}, api.ToolCall{}, kind, nil
+			return responsesOpenAIMessage(role, value["content"]), api.ToolCall{}, kind, nil
 		case "reasoning":
 			return &api.Message{
 				Role:             "assistant",
@@ -625,10 +661,7 @@ func responsesInputItemToOpenAIMessage(item interface{}, index int) (*api.Messag
 			}, api.ToolCall{}, kind, nil
 		}
 		if role != "" {
-			return &api.Message{
-				Role:    role,
-				Content: responsesMessageContent(role, value["content"]),
-			}, api.ToolCall{}, "message", nil
+			return responsesOpenAIMessage(role, value["content"]), api.ToolCall{}, "message", nil
 		}
 		text := responsesContentText(value)
 		if text == "" {
@@ -640,16 +673,40 @@ func responsesInputItemToOpenAIMessage(item interface{}, index int) (*api.Messag
 	}
 }
 
+// responsesOpenAIMessage converts a role/content item, keeping an assistant
+// refusal part in the Chat Completions refusal field.
+func responsesOpenAIMessage(role string, content interface{}) *api.Message {
+	msg := &api.Message{Role: role, Content: responsesMessageContent(role, content)}
+	if role != "assistant" {
+		return msg
+	}
+	parts, _ := content.([]interface{})
+	for _, item := range parts {
+		if part, ok := item.(map[string]interface{}); ok && stringValue(part["type"]) == "refusal" {
+			msg.Refusal = joinNonEmpty(msg.Refusal, stringValue(part["refusal"]), "\n")
+		}
+	}
+	if msg.Refusal != "" && msg.Content == "" {
+		msg.Content = nil
+	}
+	return msg
+}
+
 func responsesFunctionCallToOpenAIToolCall(value map[string]interface{}, index int) api.ToolCall {
+	return responsesFunctionCallToOpenAIToolCallWithRegistry(value, index, nil)
+}
+
+func responsesFunctionCallToOpenAIToolCallWithRegistry(value map[string]interface{}, index int, reg *responsesToolRegistry) api.ToolCall {
 	callID := stringValue(value["call_id"])
 	if callID == "" {
 		callID = stringValue(value["id"])
 	}
+	name := reg.wireNameForInput(stringValue(value["namespace"]), stringValue(value["name"]))
 	return api.ToolCall{
 		ID:   syntheticToolCallID(callID, index),
 		Type: "function",
 		Function: api.ToolFunction{
-			Name:      stringValue(value["name"]),
+			Name:      name,
 			Arguments: toolArgumentsJSONString(value["arguments"]),
 		},
 	}
@@ -663,74 +720,6 @@ func joinNonEmpty(a, b, sep string) string {
 		return a
 	}
 	return a + sep + b
-}
-
-func responsesToolsToOpenAITools(rawTools []map[string]interface{}) []api.Tool {
-	tools := make([]api.Tool, 0, len(rawTools))
-	for _, raw := range rawTools {
-		toolType := stringValue(raw["type"])
-		if toolType != "function" {
-			continue
-		}
-
-		name := stringValue(raw["name"])
-		description := stringValue(raw["description"])
-		parameters := raw["parameters"]
-
-		if nested, ok := raw["function"].(map[string]interface{}); ok {
-			if nestedName := stringValue(nested["name"]); nestedName != "" {
-				name = nestedName
-			}
-			if nestedDescription := stringValue(nested["description"]); nestedDescription != "" {
-				description = nestedDescription
-			}
-			if nestedParameters, ok := nested["parameters"]; ok {
-				parameters = nestedParameters
-			}
-		}
-		if name == "" {
-			continue
-		}
-
-		tools = append(tools, api.Tool{
-			Type: "function",
-			Function: api.ToolFunction{
-				Name:        name,
-				Description: description,
-				Parameters:  parameters,
-			},
-		})
-	}
-	return tools
-}
-
-func responsesToolChoiceToOpenAI(choice interface{}) interface{} {
-	switch value := choice.(type) {
-	case nil:
-		return nil
-	case string:
-		return strings.TrimSpace(value)
-	case map[string]interface{}:
-		if toolType := stringValue(value["type"]); toolType == "function" {
-			name := stringValue(value["name"])
-			if name == "" {
-				if fn, ok := value["function"].(map[string]interface{}); ok {
-					name = stringValue(fn["name"])
-				}
-			}
-			if name != "" {
-				return map[string]interface{}{
-					"type": "function",
-					"function": map[string]interface{}{
-						"name": name,
-					},
-				}
-			}
-		}
-		return value
-	default:
-		return choice
-	}
 }
 
 func responsesInputHasToolItems(input interface{}) bool {
@@ -961,7 +950,11 @@ func responsesContentText(content interface{}) string {
 }
 
 func buildResponsesToolResponse(id, modelID string, created int64, resp api.OpenAIChatResponse, inputTokens int, status string) map[string]interface{} {
-	output, outputText := responsesOutputFromOpenAIChatResponse(resp)
+	return buildResponsesToolResponseWithRegistry(id, modelID, created, resp, inputTokens, status, nil)
+}
+
+func buildResponsesToolResponseWithRegistry(id, modelID string, created int64, resp api.OpenAIChatResponse, inputTokens int, status string, reg *responsesToolRegistry) map[string]interface{} {
+	output, outputText := responsesOutputFromOpenAIChatResponseWithRegistry(resp, reg)
 	usage := responsesUsageFromOpenAI(resp, inputTokens, outputText)
 	response := map[string]interface{}{
 		"id":                  id,
@@ -994,6 +987,10 @@ func markResponsesIncomplete(response map[string]interface{}, resp api.OpenAICha
 }
 
 func responsesOutputFromOpenAIChatResponse(resp api.OpenAIChatResponse) ([]interface{}, string) {
+	return responsesOutputFromOpenAIChatResponseWithRegistry(resp, nil)
+}
+
+func responsesOutputFromOpenAIChatResponseWithRegistry(resp api.OpenAIChatResponse, reg *responsesToolRegistry) ([]interface{}, string) {
 	if len(resp.Choices) == 0 || resp.Choices[0].Message == nil {
 		return []interface{}{buildResponsesOutputItem(fmt.Sprintf("msg_%d", time.Now().UnixNano()), "", "completed")}, ""
 	}
@@ -1004,11 +1001,19 @@ func responsesOutputFromOpenAIChatResponse(resp api.OpenAIChatResponse) ([]inter
 	if reasoning := strings.TrimSpace(openAIMessageReasoning(msg)); reasoning != "" {
 		output = append(output, buildResponsesReasoningItem(fmt.Sprintf("rs_%d", time.Now().UnixNano()), reasoning, "completed"))
 	}
-	if outputText != "" || len(msg.ToolCalls) == 0 {
-		output = append(output, buildResponsesOutputItem(fmt.Sprintf("msg_%d", time.Now().UnixNano()), outputText, "completed"))
+	if outputText != "" || msg.Refusal != "" || len(msg.ToolCalls) == 0 {
+		item := buildResponsesOutputItem(fmt.Sprintf("msg_%d", time.Now().UnixNano()), outputText, "completed")
+		if msg.Refusal != "" {
+			content := item["content"].([]map[string]interface{})
+			if outputText == "" {
+				content = nil
+			}
+			item["content"] = append(content, map[string]interface{}{"type": "refusal", "refusal": msg.Refusal})
+		}
+		output = append(output, item)
 	}
 	for i, call := range msg.ToolCalls {
-		output = append(output, buildResponsesFunctionCallItem(call, i, "completed"))
+		output = append(output, buildResponsesFunctionCallItemWithRegistry(call, i, "completed", reg))
 	}
 	return output, outputText
 }
@@ -1024,15 +1029,24 @@ func responsesReasoningItemText(item map[string]interface{}) string {
 }
 
 func buildResponsesFunctionCallItem(call api.ToolCall, index int, status string) map[string]interface{} {
+	return buildResponsesFunctionCallItemWithRegistry(call, index, status, nil)
+}
+
+func buildResponsesFunctionCallItemWithRegistry(call api.ToolCall, index int, status string, reg *responsesToolRegistry) map[string]interface{} {
 	callID := syntheticToolCallID(call.ID, index)
-	return map[string]interface{}{
+	namespace, name := reg.resolve(call.Function.Name)
+	item := map[string]interface{}{
 		"id":        callID,
 		"type":      "function_call",
 		"call_id":   callID,
-		"name":      call.Function.Name,
+		"name":      name,
 		"arguments": toolArgumentsJSONString(call.Function.Arguments),
 		"status":    status,
 	}
+	if namespace != "" {
+		item["namespace"] = namespace
+	}
+	return item
 }
 
 func responsesUsageFromOpenAI(resp api.OpenAIChatResponse, inputTokens int, outputText string) map[string]interface{} {
@@ -1085,7 +1099,11 @@ func responsesParallelToolCalls(output []interface{}) bool {
 }
 
 func writeResponsesToolStream(w http.ResponseWriter, id, modelID string, created int64, resp api.OpenAIChatResponse, inputTokens int) {
-	output, outputText := responsesOutputFromOpenAIChatResponse(resp)
+	writeResponsesToolStreamWithRegistry(w, id, modelID, created, resp, inputTokens, nil)
+}
+
+func writeResponsesToolStreamWithRegistry(w http.ResponseWriter, id, modelID string, created int64, resp api.OpenAIChatResponse, inputTokens int, reg *responsesToolRegistry) {
+	output, outputText := responsesOutputFromOpenAIChatResponseWithRegistry(resp, reg)
 	usage := responsesUsageFromOpenAI(resp, inputTokens, outputText)
 	sequence := 0
 	nextSequence := func() int {
@@ -1150,21 +1168,26 @@ func writeResponsesToolStream(w http.ResponseWriter, id, modelID string, created
 			})
 		case "function_call":
 			itemID := stringValue(item["id"])
+			namespace := stringValue(item["namespace"])
 			name := stringValue(item["name"])
 			args := stringValue(item["arguments"])
 			callID := stringValue(item["call_id"])
+			addedItem := map[string]interface{}{
+				"id":        itemID,
+				"type":      "function_call",
+				"call_id":   callID,
+				"name":      name,
+				"arguments": "",
+				"status":    "in_progress",
+			}
+			if namespace != "" {
+				addedItem["namespace"] = namespace
+			}
 			writeResponsesSSE(w, "response.output_item.added", map[string]interface{}{
 				"type":            "response.output_item.added",
 				"sequence_number": nextSequence(),
 				"output_index":    index,
-				"item": map[string]interface{}{
-					"id":        itemID,
-					"type":      "function_call",
-					"call_id":   callID,
-					"name":      name,
-					"arguments": "",
-					"status":    "in_progress",
-				},
+				"item":            addedItem,
 			})
 			if args != "" {
 				writeResponsesSSE(w, "response.function_call_arguments.delta", map[string]interface{}{
@@ -1175,14 +1198,18 @@ func writeResponsesToolStream(w http.ResponseWriter, id, modelID string, created
 					"delta":           args,
 				})
 			}
-			writeResponsesSSE(w, "response.function_call_arguments.done", map[string]interface{}{
+			doneArgs := map[string]interface{}{
 				"type":            "response.function_call_arguments.done",
 				"sequence_number": nextSequence(),
 				"item_id":         itemID,
 				"output_index":    index,
 				"name":            name,
 				"arguments":       args,
-			})
+			}
+			if namespace != "" {
+				doneArgs["namespace"] = namespace
+			}
+			writeResponsesSSE(w, "response.function_call_arguments.done", doneArgs)
 			writeResponsesSSE(w, "response.output_item.done", map[string]interface{}{
 				"type":            "response.output_item.done",
 				"sequence_number": nextSequence(),
@@ -1191,67 +1218,69 @@ func writeResponsesToolStream(w http.ResponseWriter, id, modelID string, created
 			})
 		case "message":
 			itemID := stringValue(item["id"])
-			text := ""
-			if content, ok := item["content"].([]map[string]interface{}); ok && len(content) > 0 {
-				text = stringValue(content[0]["text"])
-			} else if content, ok := item["content"].([]interface{}); ok && len(content) > 0 {
-				if first, ok := content[0].(map[string]interface{}); ok {
-					text = stringValue(first["text"])
-				}
+			content, _ := item["content"].([]map[string]interface{})
+			added := buildResponsesOutputItem(itemID, "", "in_progress")
+			if len(content) > 0 && stringValue(content[0]["type"]) == "refusal" {
+				added["content"] = []map[string]interface{}{}
 			}
 			writeResponsesSSE(w, "response.output_item.added", map[string]interface{}{
 				"type":            "response.output_item.added",
 				"sequence_number": nextSequence(),
 				"output_index":    index,
-				"item":            buildResponsesOutputItem(itemID, "", "in_progress"),
+				"item":            added,
 			})
-			writeResponsesSSE(w, "response.content_part.added", map[string]interface{}{
-				"type":            "response.content_part.added",
-				"sequence_number": nextSequence(),
-				"output_index":    index,
-				"content_index":   0,
-				"item_id":         itemID,
-				"part": map[string]interface{}{
-					"type":        "output_text",
-					"text":        "",
-					"annotations": []interface{}{},
-				},
-			})
-			if text != "" {
-				writeResponsesSSE(w, "response.output_text.delta", map[string]interface{}{
-					"type":            "response.output_text.delta",
+			for contentIndex, part := range content {
+				// Text parts stream "text"; refusal parts stream "refusal".
+				event, field := "response.output_text", "text"
+				if stringValue(part["type"]) == "refusal" {
+					event, field = "response.refusal", "refusal"
+				}
+				value := stringValue(part[field])
+				empty := map[string]interface{}{}
+				for key, v := range part {
+					empty[key] = v
+				}
+				empty[field] = ""
+				writeResponsesSSE(w, "response.content_part.added", map[string]interface{}{
+					"type":            "response.content_part.added",
 					"sequence_number": nextSequence(),
 					"output_index":    index,
-					"content_index":   0,
+					"content_index":   contentIndex,
 					"item_id":         itemID,
-					"delta":           text,
+					"part":            empty,
+				})
+				if value != "" {
+					writeResponsesSSE(w, event+".delta", map[string]interface{}{
+						"type":            event + ".delta",
+						"sequence_number": nextSequence(),
+						"output_index":    index,
+						"content_index":   contentIndex,
+						"item_id":         itemID,
+						"delta":           value,
+					})
+				}
+				writeResponsesSSE(w, event+".done", map[string]interface{}{
+					"type":            event + ".done",
+					"sequence_number": nextSequence(),
+					"output_index":    index,
+					"content_index":   contentIndex,
+					"item_id":         itemID,
+					field:             value,
+				})
+				writeResponsesSSE(w, "response.content_part.done", map[string]interface{}{
+					"type":            "response.content_part.done",
+					"sequence_number": nextSequence(),
+					"output_index":    index,
+					"content_index":   contentIndex,
+					"item_id":         itemID,
+					"part":            part,
 				})
 			}
-			writeResponsesSSE(w, "response.output_text.done", map[string]interface{}{
-				"type":            "response.output_text.done",
-				"sequence_number": nextSequence(),
-				"output_index":    index,
-				"content_index":   0,
-				"item_id":         itemID,
-				"text":            text,
-			})
-			writeResponsesSSE(w, "response.content_part.done", map[string]interface{}{
-				"type":            "response.content_part.done",
-				"sequence_number": nextSequence(),
-				"output_index":    index,
-				"content_index":   0,
-				"item_id":         itemID,
-				"part": map[string]interface{}{
-					"type":        "output_text",
-					"text":        text,
-					"annotations": []interface{}{},
-				},
-			})
 			writeResponsesSSE(w, "response.output_item.done", map[string]interface{}{
 				"type":            "response.output_item.done",
 				"sequence_number": nextSequence(),
 				"output_index":    index,
-				"item":            buildResponsesOutputItem(itemID, text, "completed"),
+				"item":            item,
 			})
 		}
 	}

@@ -327,6 +327,15 @@ func (e *providerPoolEngine) ModelName() string { return e.modelID }
 
 func (e *providerPoolEngine) Close() error { return nil }
 
+func (e *providerPoolEngine) SupportsExtendedSamplingParams() bool {
+	for _, m := range e.members {
+		if providerIDFromSource(m.member.Source) != "" {
+			return false
+		}
+	}
+	return true
+}
+
 func (e *providerPoolEngine) Generate(ctx context.Context, prompt string, opts inference.Options, onToken inference.TokenCallback) (string, error) {
 	inputTokens := estimateProviderPoolTextTokens(prompt)
 	estimated := inputTokens + positiveTokenLimit(opts.MaxTokens)
