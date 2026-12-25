@@ -1449,6 +1449,100 @@ func TestObservabilityAnthropicCacheCreationOnlyUsage(t *testing.T) {
 	}
 }
 
+func TestAnthropicMessageResponseFromOpenAI_Refusal(t *testing.T) {
+	t.Run("refusal text with stop finish_reason", func(t *testing.T) {
+		finishStop := "stop"
+		openAIResp := api.OpenAIChatResponse{
+			Model: "test/model",
+			Choices: []api.OpenAIChoice{{
+				Index: 0,
+				Message: &api.Message{
+					Role:    "assistant",
+					Content: nil,
+					Refusal: "I cannot help with that.",
+				},
+				FinishReason: &finishStop,
+			}},
+		}
+
+		got, err := anthropicMessageResponseFromOpenAI("msg_refusal", "test/model", openAIResp, 5)
+		if err != nil {
+			t.Fatalf("anthropicMessageResponseFromOpenAI returned error: %v", err)
+		}
+		if got.StopReason != "refusal" {
+			t.Fatalf("stop_reason = %q, want refusal", got.StopReason)
+		}
+		if len(got.Content) != 1 || got.Content[0].Type != "text" || got.Content[0].Text != "I cannot help with that." {
+			t.Fatalf("content = %#v, want single text block with refusal text", got.Content)
+		}
+	})
+
+	t.Run("content_filter finish_reason", func(t *testing.T) {
+		finishFilter := "content_filter"
+		openAIResp := api.OpenAIChatResponse{
+			Model: "test/model",
+			Choices: []api.OpenAIChoice{{
+				Index: 0,
+				Message: &api.Message{
+					Role:    "assistant",
+					Content: "Partial output",
+				},
+				FinishReason: &finishFilter,
+			}},
+		}
+
+		got, err := anthropicMessageResponseFromOpenAI("msg_filter", "test/model", openAIResp, 5)
+		if err != nil {
+			t.Fatalf("anthropicMessageResponseFromOpenAI returned error: %v", err)
+		}
+		if got.StopReason != "refusal" {
+			t.Fatalf("stop_reason = %q, want refusal", got.StopReason)
+		}
+	})
+}
+
+func TestStreamOpenAIChatAsAnthropic_Refusal(t *testing.T) {
+	t.Run("streamed refusal delta", func(t *testing.T) {
+		body := strings.Join([]string{
+			`data: {"choices":[{"index":0,"delta":{"role":"assistant","refusal":"I cannot "}}]}`,
+			`data: {"choices":[{"index":0,"delta":{"refusal":"help with that."}}]}`,
+			`data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+			`data: [DONE]`,
+		}, "\n\n") + "\n\n"
+		w := httptest.NewRecorder()
+
+		if _, _, _, err := streamOpenAIChatAsAnthropic(w, strings.NewReader(body)); err != nil {
+			t.Fatalf("stream conversion failed: %v", err)
+		}
+
+		got := w.Body.String()
+		if !strings.Contains(got, `"text":"I cannot "`) || !strings.Contains(got, `"text":"help with that."`) {
+			t.Fatalf("expected streamed refusal text deltas, got:\n%s", got)
+		}
+		if !strings.Contains(got, `"stop_reason":"refusal"`) {
+			t.Fatalf("expected stop_reason=refusal, got:\n%s", got)
+		}
+	})
+
+	t.Run("content_filter finish_reason", func(t *testing.T) {
+		body := strings.Join([]string{
+			`data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"Partial"}}]}`,
+			`data: {"choices":[{"index":0,"delta":{},"finish_reason":"content_filter"}]}`,
+			`data: [DONE]`,
+		}, "\n\n") + "\n\n"
+		w := httptest.NewRecorder()
+
+		if _, _, _, err := streamOpenAIChatAsAnthropic(w, strings.NewReader(body)); err != nil {
+			t.Fatalf("stream conversion failed: %v", err)
+		}
+
+		got := w.Body.String()
+		if !strings.Contains(got, `"stop_reason":"refusal"`) {
+			t.Fatalf("expected stop_reason=refusal for content_filter, got:\n%s", got)
+		}
+	})
+}
+
 func TestAnthropicMessagesToolUsePreservesInt64Precision(t *testing.T) {
 	const exactID = "9007199254740993" // 2^53 + 1; float64 rounds this to 9007199254740992
 
