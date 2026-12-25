@@ -19864,6 +19864,25 @@
           }
         }
       },
+      "ResponsesRefusalPart": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "refusal"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "refusal"
+            ]
+          },
+          "refusal": {
+            "type": "string"
+          }
+        }
+      },
       "ResponsesMessageItem": {
         "type": "object",
         "additionalProperties": false,
@@ -19893,7 +19912,14 @@
           "content": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/ResponsesOutputTextPart"
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/ResponsesOutputTextPart"
+                },
+                {
+                  "$ref": "#/components/schemas/ResponsesRefusalPart"
+                }
+              ]
             }
           }
         }
