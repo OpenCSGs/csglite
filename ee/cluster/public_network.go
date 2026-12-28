@@ -170,6 +170,7 @@ func (m *Manager) activatePublic() error {
 	} else {
 		go m.publicWorkerLoop(runCtx)
 	}
+	m.warmupNodeProbe(runCtx)
 	if token := m.startupJoinToken(); token != "" && !m.store.InCluster() {
 		go m.autoJoin(token)
 	}

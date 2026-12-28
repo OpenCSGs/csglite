@@ -4,6 +4,9 @@
 # Internal: --engine-only installs or aligns llama-server only, without
 # downloading or replacing csghub-lite. csghub-lite passes it at start-up to
 # align the engine after replacing its own binary.
+# Optional: --no-engine (or CSGHUB_LITE_NO_ENGINE=1) installs csghub-lite only
+# and skips native llama-server / Maya installation (for Docker/container nodes
+# such as GB10).
 set -eu
 
 REPO="${REPO:-OpenCSGs/csglite}"
@@ -13,6 +16,7 @@ BINARY_NAME="${BINARY_NAME:-csghub-lite}"
 LLAMA_CPP_REPO="ggml-org/llama.cpp"
 LLAMA_CPP_DEFAULT_TAG="${CSGHUB_LITE_LLAMA_CPP_TAG:-b11541}"
 ENGINE_ONLY=""
+NO_ENGINE="${CSGHUB_LITE_NO_ENGINE:-}"
 # Internal: csghub-lite sets this when it aligns the inference engine in the
 # background. Such a run has no terminal, so it must never escalate with sudo —
 # sudo prompts on /dev/tty and would block the server for as long as the prompt
@@ -45,9 +49,18 @@ parse_args() {
     for _arg in "$@"; do
         case "$_arg" in
             --engine-only) ENGINE_ONLY=1 ;;
+            --no-engine) NO_ENGINE=1 ;;
             *) error "Unknown option: ${_arg}" ;;
         esac
     done
+    case "$NO_ENGINE" in
+        1|true|TRUE|yes|YES|on|ON) NO_ENGINE=1 ;;
+        ""|0|false|FALSE|no|NO|off|OFF) NO_ENGINE="" ;;
+        *) error "Invalid CSGHUB_LITE_NO_ENGINE value: ${NO_ENGINE}" ;;
+    esac
+    if [ -n "$ENGINE_ONLY" ] && [ -n "$NO_ENGINE" ]; then
+        error "--engine-only and --no-engine cannot be used together"
+    fi
 }
 
 privileged_prefix() {
@@ -1166,25 +1179,29 @@ main() {
         warn "Current PATH resolves ${BINARY_NAME} to ${ACTIVE_BIN}, not ${TARGET}"
     fi
 
-    # Step 6: Install llama-server
+    # Step 6: Install native inference engine(s) unless --no-engine is requested
     step 6 "$TOTAL_STEPS" "Setting up inference engine..."
-    install_llama_server
+    if [ -n "$NO_ENGINE" ]; then
+        info "Skipping native inference engine installation (--no-engine)."
+    else
+        install_llama_server
 
-    if [ "$OS" = linux ] && [ "${CSGHUB_LITE_INSTALL_MAYA:-1}" = 1 ] && command -v nvidia-smi >/dev/null 2>&1; then
-        if [ "$ARCH" = amd64 ]; then
-            if _maya_result=$("$TARGET" runtime install-maya 2>&1); then
-                info "$_maya_result"
+        if [ "$OS" = linux ] && [ "${CSGHUB_LITE_INSTALL_MAYA:-1}" = 1 ] && command -v nvidia-smi >/dev/null 2>&1; then
+            if [ "$ARCH" = amd64 ]; then
+                if _maya_result=$("$TARGET" runtime install-maya 2>&1); then
+                    info "$_maya_result"
+                else
+                    warn "$_maya_result"
+                    case "$_maya_result" in
+                        *"Maya CUDA libraries unavailable"*'not found'*)
+                            if [ "${CSGHUB_LITE_AUTO_INSTALL_CUDA_LIBS:-1}" = 1 ] && try_install_cuda_libraries 12-9; then
+                                "$TARGET" runtime install-maya || warn "Retry with: $TARGET runtime install-maya"
+                            fi ;;
+                    esac
+                fi
             else
-                warn "$_maya_result"
-                case "$_maya_result" in
-                    *"Maya CUDA libraries unavailable"*'not found'*)
-                        if [ "${CSGHUB_LITE_AUTO_INSTALL_CUDA_LIBS:-1}" = 1 ] && try_install_cuda_libraries 12-9; then
-                            "$TARGET" runtime install-maya || warn "Retry with: $TARGET runtime install-maya"
-                        fi ;;
-                esac
+                info "No Maya runtime package for Linux/$ARCH yet."
             fi
-        else
-            info "No Maya runtime package for Linux/$ARCH yet."
         fi
     fi
 

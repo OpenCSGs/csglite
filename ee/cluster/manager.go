@@ -55,6 +55,13 @@ type Host interface {
 	APIPort() int
 }
 
+// DistributedClusterFeature is an optional Host interface reporting whether
+// the Enterprise distributed cluster feature is licensed and active. Hosts
+// that do not implement it default to disabled (fail closed).
+type DistributedClusterFeature interface {
+	DistributedClusterEnabled() bool
+}
+
 // EngineKind names the kind of inference engine a routed request needs. It
 // travels with the request because the node that ends up serving it has to
 // load the matching engine, and only the caller knows which one was asked for.
@@ -166,6 +173,7 @@ type Manager struct {
 	statusMu    sync.Mutex
 	statusCache *Status
 	statusAt    time.Time
+	nodeProbe   *nodeProbeCache
 	rejectMu    sync.Mutex
 	rejectedBy  map[string]time.Time
 }
@@ -217,11 +225,13 @@ func New(opts Options) (*Manager, error) {
 		gossipWake:          make(chan struct{}, 1),
 		discoverer:          opts.Discoverer,
 		observedIPs:         map[string]time.Time{},
+		nodeProbe:           newNodeProbeCache(probeLocalCapabilities),
 	}
 	m.deployments, err = openDeploymentStore(opts.Dir)
 	if err != nil {
 		return nil, fmt.Errorf("open deployments: %w", err)
 	}
+	m.nodeProbe.onUpdated = m.onNodeProbeUpdated
 	m.deploymentWake = make(chan struct{}, 1)
 	m.deploymentRuns = make(map[string]deploymentRun)
 	if err := m.preparePublic(); err != nil {
@@ -373,6 +383,7 @@ func (m *Manager) Activate() error {
 	go m.pollLoop()
 	go m.gossipLoop()
 	go m.discoveredRefreshLoop()
+	m.warmupNodeProbe(runCtx)
 	if token := m.startupJoinToken(); token != "" && !m.store.InCluster() {
 		go m.autoJoin(token)
 	}
@@ -449,6 +460,49 @@ func (m *Manager) context() context.Context {
 		return context.Background()
 	}
 	return m.ctx
+}
+
+// distributedClusterEnabled reports whether Enterprise distributed cluster
+// capabilities are licensed on this node. Defaults to false when Host does not
+// implement DistributedClusterFeature.
+func (m *Manager) distributedClusterEnabled() bool {
+	feat, ok := m.opts.Host.(DistributedClusterFeature)
+	return ok && feat.DistributedClusterEnabled()
+}
+
+// warmupNodeProbe kicks off a non-blocking capability probe only when the
+// Enterprise distributed cluster feature is enabled.
+func (m *Manager) warmupNodeProbe(ctx context.Context) {
+	if !m.distributedClusterEnabled() || m.nodeProbe == nil {
+		return
+	}
+	m.nodeProbe.SnapshotOrWarm(ctx)
+}
+
+// onNodeProbeUpdated invalidates the cached local status and notifies the
+// public gateway (for public workers) whenever an async probe produces a fresh
+// capability snapshot.
+func (m *Manager) onNodeProbeUpdated() {
+	m.invalidateLocalStatus()
+	if m.mode() == "worker" {
+		m.pushPublicStatus()
+	}
+}
+
+// OnLicenseChange refreshes cached local cluster telemetry after a live
+// license install or removal without requiring a process restart.
+func (m *Manager) OnLicenseChange() {
+	m.invalidateLocalStatus()
+	if m.nodeProbe != nil {
+		if !m.distributedClusterEnabled() {
+			m.nodeProbe.Reset()
+		} else if m.Active() {
+			m.warmupNodeProbe(m.context())
+		}
+	}
+	if m.mode() == "worker" {
+		m.pushPublicStatus()
+	}
 }
 
 // ---- local status ----

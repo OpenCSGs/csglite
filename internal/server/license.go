@@ -373,5 +373,8 @@ func (s *Server) handleLicenseDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	log.Printf("license: removed; running as %s edition", state.Edition())
 	s.invalidateLicenseCloudCache()
+	if s.cluster != nil {
+		s.cluster.OnLicenseChange()
+	}
 	writeJSON(w, http.StatusOK, state.APIState(s.license.FilePath()))
 }

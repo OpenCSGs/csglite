@@ -383,6 +383,9 @@ func (s *Server) installLicense(w http.ResponseWriter, data string) (license.Sta
 		return state, false
 	}
 	s.invalidateLicenseCloudCache()
+	if s.cluster != nil {
+		s.cluster.OnLicenseChange()
+	}
 	return state, true
 }
 

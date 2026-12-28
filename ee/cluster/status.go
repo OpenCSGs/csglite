@@ -69,7 +69,34 @@ func (m *Manager) LocalStatus(ctx context.Context) Status {
 	if st.GPUs == nil {
 		st.GPUs = []GPUStatus{}
 	}
+	if m.distributedClusterEnabled() && m.nodeProbe != nil {
+		var caps *NodeCapabilities
+		if m.Active() {
+			caps = m.nodeProbe.SnapshotOrWarm(m.context())
+		} else {
+			caps = m.nodeProbe.Cached()
+		}
+		if caps != nil {
+			caps.OSBaseline.GPUUnifiedMemory = statusHasUnifiedMemory(&st)
+			st.Capabilities = caps
+		}
+	}
 	return st
+}
+
+func statusHasUnifiedMemory(st *Status) bool {
+	if st == nil {
+		return false
+	}
+	if st.RAM.Unified {
+		return true
+	}
+	for _, g := range st.GPUs {
+		if g.Shared {
+			return true
+		}
+	}
+	return false
 }
 
 // withinNodeLimit reports whether a cluster of n nodes fits this node's cap.

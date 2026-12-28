@@ -222,7 +222,7 @@ func TestLicenseLifecycleOverHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	if settings.Edition != license.EditionEnterprise || settings.LicenseStatus != "valid" || settings.License == nil ||
-		len(settings.Features) != 8 || len(settings.FeatureCatalog) != len(license.Catalog()) {
+		len(settings.Features) != 9 || len(settings.FeatureCatalog) != len(license.Catalog()) {
 		t.Fatalf("settings after import: edition=%s status=%s features=%v catalog=%d",
 			settings.Edition, settings.LicenseStatus, settings.Features, len(settings.FeatureCatalog))
 	}
@@ -393,5 +393,86 @@ func TestLicenseImportFromEnvIsAConflictNotAServerError(t *testing.T) {
 		if rec.Code != http.StatusConflict {
 			t.Errorf("%s /api/license = %d, want 409: %s", req.Method, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestClusterCapabilitiesRoutesRequireEnterpriseLicenseAndSameOrigin(t *testing.T) {
+	s := newTestServer(t)
+	key := installTestLicenseKeys(t, s)
+	s.cluster = newClusterManager(s, t.TempDir())
+	if s.cluster == nil {
+		t.Fatal("expected cluster manager")
+	}
+	t.Cleanup(s.cluster.Stop)
+	handler := s.routes()
+
+	// Without an Enterprise license, both endpoints return 403 feature_not_licensed.
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/cluster/capabilities"},
+		{http.MethodPost, "/api/cluster/capabilities/refresh"},
+	} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s %s without license = %d, want 403: %s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+		var body licenseErrorResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode error: %v", err)
+		}
+		if body.Code != licenseErrorCode || body.Feature != license.FeatureDistributedCluster.Key || body.EditionRequired != license.EditionEnterprise {
+			t.Fatalf("unexpected 403 envelope for %s %s: %+v", tc.method, tc.path, body)
+		}
+	}
+
+	// Live license import unlocks /api/cluster/capabilities and flips distributed_cluster_enabled immediately.
+	pem := licensetest.Encode(t, key, licensetest.Payload(time.Now()))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, licenseJSONRequest(http.MethodPut, "/api/license", pem))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("license import: %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/cluster", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"distributed_cluster_enabled":true`) {
+		t.Fatalf("GET /api/cluster after EE import = %d %s", rec.Code, rec.Body.String())
+	}
+
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/cluster/capabilities"},
+		{http.MethodPost, "/api/cluster/capabilities/refresh"},
+	} {
+		rec = httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s %s with EE license = %d, want 200: %s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+		// Cross-origin browsers remain blocked even with a valid Enterprise license.
+		cross := httptest.NewRequest(tc.method, tc.path, nil)
+		cross.Header.Set("Origin", "https://evil.example")
+		rec = httptest.NewRecorder()
+		handler.ServeHTTP(rec, cross)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("cross-origin %s %s = %d, want 403", tc.method, tc.path, rec.Code)
+		}
+	}
+
+	// Removing the license locks the endpoints again immediately without restart.
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/license", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("license delete: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/cluster/capabilities", nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("GET /api/cluster/capabilities after license delete = %d, want 403", rec.Code)
 	}
 }

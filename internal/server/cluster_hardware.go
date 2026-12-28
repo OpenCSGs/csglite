@@ -16,17 +16,23 @@ import (
 // already computes.
 func clusterGPUStatuses(systemMemoryTotal uint64) []cluster.GPUStatus {
 	if gpus, ok := nvidiaGPUStatuses(); ok {
-		return gpus
+		return fillSharedGPUVRAM(gpus, systemMemoryTotal)
 	}
 	info := getGPUInfo(systemMemoryTotal)
 	if info.Name == "" {
 		return []cluster.GPUStatus{}
 	}
 	g := cluster.GPUStatus{Index: 0, Name: info.Name, VRAMTotal: info.VRAMTotal, VRAMUsed: info.VRAMUsed, UsageKnown: info.UsageAvailable, Shared: info.SharedMemory}
-	if g.Shared && g.VRAMTotal == 0 {
-		g.VRAMTotal = systemMemoryTotal
+	return fillSharedGPUVRAM([]cluster.GPUStatus{g}, systemMemoryTotal)
+}
+
+func fillSharedGPUVRAM(gpus []cluster.GPUStatus, systemMemoryTotal uint64) []cluster.GPUStatus {
+	for i := range gpus {
+		if gpus[i].Shared && gpus[i].VRAMTotal == 0 {
+			gpus[i].VRAMTotal = systemMemoryTotal
+		}
 	}
-	return []cluster.GPUStatus{g}
+	return gpus
 }
 
 func nvidiaGPUStatuses() ([]cluster.GPUStatus, bool) {

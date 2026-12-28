@@ -1,8 +1,11 @@
-# csghub-lite runs this script with -EngineOnly at start-up to align llama-server
+﻿# csghub-lite runs this script with -EngineOnly at start-up to align llama-server
 # after replacing its own binary: only the engine needs to be installed then.
+# Pass -NoEngine (or set CSGHUB_LITE_NO_ENGINE=1) to install csghub-lite only
+# and skip native llama-server installation.
 Param(
     [string]$InstallDir = "$HOME\bin",
-    [switch]$EngineOnly
+    [switch]$EngineOnly,
+    [switch]$NoEngine
 )
 
 $ErrorActionPreference = "Stop"
@@ -587,6 +590,18 @@ $script:ServerStartStatus = "failed"
 $script:WasServerRunning = $false
 Info "Detected region: $script:Region"
 
+$noEngineEnv = if ($null -ne $env:CSGHUB_LITE_NO_ENGINE) { $env:CSGHUB_LITE_NO_ENGINE.Trim() } else { "" }
+$noEngineFromEnv = $false
+if ($noEngineEnv -match '^(1|true|yes|on)$') {
+    $noEngineFromEnv = $true
+} elseif ($noEngineEnv -ne "" -and $noEngineEnv -notmatch '^(0|false|no|off)$') {
+    Fail "Invalid CSGHUB_LITE_NO_ENGINE value: $noEngineEnv"
+}
+$noEngineRequested = $NoEngine -or $noEngineFromEnv
+if ($EngineOnly -and $noEngineRequested) {
+    Fail "-EngineOnly and -NoEngine cannot be used together"
+}
+
 if ($EngineOnly) {
     # Engine-only run: csghub-lite itself is already installed and is being
     # replaced by the caller, so only align the inference engine.
@@ -602,7 +617,9 @@ Info "Installing csghub-lite..."
 Install-CsghubLite
 
 $autoInstall = if ($env:CSGHUB_LITE_AUTO_INSTALL_LLAMA_SERVER) { $env:CSGHUB_LITE_AUTO_INSTALL_LLAMA_SERVER } else { "1" }
-if ($autoInstall -eq "1") {
+if ($noEngineRequested) {
+    Info "Skipping native inference engine installation (-NoEngine)."
+} elseif ($autoInstall -eq "1") {
     Install-LlamaServer
 }
 

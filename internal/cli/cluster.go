@@ -65,6 +65,7 @@ func newClusterCmd() *cobra.Command {
 		newClusterTokenCmd(),
 		newClusterCodeCmd(),
 		newClusterNodesCmd(),
+		newClusterCapabilitiesCmd(),
 		newClusterDiscoveredCmd(),
 		newClusterInviteCmd(),
 		newClusterRemoveCmd(),
@@ -100,16 +101,21 @@ func newClusterClient() (*clusterClient, error) {
 // clusterAPIError carries the cluster error envelope, including the license
 // cap fields, so the CLI can print an actionable message.
 type clusterAPIError struct {
-	Status  int
-	Message string
-	Code    string
-	Limit   int
-	Current int
+	Status          int
+	Message         string
+	Code            string
+	Feature         string
+	EditionRequired string
+	Limit           int
+	Current         int
 }
 
 func (e *clusterAPIError) Error() string {
 	if e.Code == "feature_not_licensed" {
-		return fmt.Sprintf("%s\nThe Community edition supports up to %d nodes (currently %d). Import a CSGLite Enterprise license with 'csghub-lite license install' to add more.", e.Message, e.Limit, e.Current)
+		if e.Limit > 0 {
+			return fmt.Sprintf("%s\nThe Community edition supports up to %d nodes (currently %d). Import a CSGLite Enterprise license with 'csghub-lite license install' to add more.", e.Message, e.Limit, e.Current)
+		}
+		return fmt.Sprintf("%s\nImport a CSGLite Enterprise license with 'csghub-lite license install' to enable this feature.", e.Message)
 	}
 	if e.Code == "cluster_disabled" {
 		return e.Message
@@ -146,13 +152,19 @@ func (c *clusterClient) do(method, path string, body any, out any) error {
 	if resp.StatusCode/100 != 2 {
 		apiErr := &clusterAPIError{Status: resp.StatusCode}
 		var envelope struct {
-			Error   json.RawMessage `json:"error"`
-			Code    string          `json:"code"`
-			Limit   int             `json:"limit"`
-			Current int             `json:"current"`
+			Error           json.RawMessage `json:"error"`
+			Code            string          `json:"code"`
+			Feature         string          `json:"feature"`
+			EditionRequired string          `json:"edition_required"`
+			Limit           int             `json:"limit"`
+			Current         int             `json:"current"`
 		}
 		if json.Unmarshal(data, &envelope) == nil {
-			apiErr.Code, apiErr.Limit, apiErr.Current = envelope.Code, envelope.Limit, envelope.Current
+			apiErr.Code = envelope.Code
+			apiErr.Feature = envelope.Feature
+			apiErr.EditionRequired = envelope.EditionRequired
+			apiErr.Limit = envelope.Limit
+			apiErr.Current = envelope.Current
 			var msg string
 			if json.Unmarshal(envelope.Error, &msg) != nil {
 				var nested struct {
@@ -208,16 +220,20 @@ func newClusterStatusCmd() *cobra.Command {
 }
 
 func printClusterView(v cluster.ClusterView) {
-	fmt.Printf("Node:     %s (%s)\n", v.Node.Name, v.Node.UUID)
-	fmt.Printf("Version:  %s   cluster port %d   api port %d\n", v.Node.Version, v.Node.ClusterPort, v.Node.APIPort)
+	fprintClusterView(os.Stdout, v)
+}
+
+func fprintClusterView(out io.Writer, v cluster.ClusterView) {
+	_, _ = fmt.Fprintf(out, "Node:     %s (%s)\n", v.Node.Name, v.Node.UUID)
+	_, _ = fmt.Fprintf(out, "Version:  %s   cluster port %d   api port %d\n", v.Node.Version, v.Node.ClusterPort, v.Node.APIPort)
 	if v.Cluster == nil {
 		if !v.Active {
-			fmt.Println("Cluster:  none; cluster networking is off (dormant). 'cluster create', 'cluster join <token>' or 'cluster enable' switches it on.")
+			_, _ = fmt.Fprintln(out, "Cluster:  none; cluster networking is off (dormant). 'cluster create', 'cluster join <token>' or 'cluster enable' switches it on.")
 			return
 		}
-		fmt.Println("Cluster:  none (create one with 'cluster create' or join with 'cluster join <token>')")
+		_, _ = fmt.Fprintln(out, "Cluster:  none (create one with 'cluster create' or join with 'cluster join <token>')")
 		if v.DiscoveredCount > 0 {
-			fmt.Printf("Seen on the network: %d unpaired node(s); run 'cluster discovered'\n", v.DiscoveredCount)
+			_, _ = fmt.Fprintf(out, "Seen on the network: %d unpaired node(s); run 'cluster discovered'\n", v.DiscoveredCount)
 		}
 		return
 	}
@@ -229,19 +245,41 @@ func printClusterView(v cluster.ClusterView) {
 	if v.Licensed {
 		edition = "Enterprise"
 	}
-	fmt.Printf("Cluster:  %s (%s)\n", v.Cluster.Name, v.Cluster.UUID)
-	fmt.Printf("Nodes:    %d / %s (%s edition)\n", len(v.Members), limit, edition)
-	fmt.Printf("Routing:  %s, prefer local %v, state %s\n", v.Settings.RoutingMode, v.Settings.PreferLocal, v.Settings.State)
-	if v.ModelSourceMixed {
-		fmt.Println("Warning:  members use different model sources; model ids may not mean the same files")
+	_, _ = fmt.Fprintf(out, "Cluster:  %s (%s)\n", v.Cluster.Name, v.Cluster.UUID)
+	_, _ = fmt.Fprintf(out, "Nodes:    %d / %s (%s edition)\n", len(v.Members), limit, edition)
+	_, _ = fmt.Fprintf(out, "Routing:  %s, prefer local %v, state %s\n", v.Settings.RoutingMode, v.Settings.PreferLocal, v.Settings.State)
+	if v.DistributedClusterEnabled {
+		probed, gpuReady, rdmaReady := 0, 0, 0
+		for _, m := range v.Members {
+			if !m.Online || m.Status == nil || m.Status.Capabilities == nil {
+				continue
+			}
+			probed++
+			if m.Status.Capabilities.Docker.GPUReady() {
+				gpuReady++
+			}
+			if m.Status.Capabilities.Network.RDMAReady() {
+				rdmaReady++
+			}
+		}
+		if probed > 0 {
+			_, _ = fmt.Fprintf(out, "Dist:     %d/%d Docker+GPU ready, %d RDMA ready (run 'cluster capabilities')\n", gpuReady, probed, rdmaReady)
+		}
 	}
-	fmt.Println()
-	printClusterMembers(v.Members)
+	if v.ModelSourceMixed {
+		_, _ = fmt.Fprintln(out, "Warning:  members use different model sources; model ids may not mean the same files")
+	}
+	_, _ = fmt.Fprintln(out)
+	fprintClusterMembers(out, v.Members)
 }
 
 func printClusterMembers(members []cluster.NodeView) {
-	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tHEALTH\tSTATE\tADDRESS\tGPU\tVRAM\tLOADED\tINFLIGHT\tVERSION\tUUID")
+	fprintClusterMembers(os.Stdout, members)
+}
+
+func fprintClusterMembers(out io.Writer, members []cluster.NodeView) {
+	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	_, _ = fmt.Fprintln(w, "NAME\tHEALTH\tSTATE\tADDRESS\tGPU\tVRAM\tLOADED\tINFLIGHT\tVERSION\tUUID")
 	for _, m := range members {
 		name := m.Name
 		if m.Local {
@@ -279,7 +317,7 @@ func printClusterMembers(members []cluster.NodeView) {
 		if m.LastError != "" && !m.Online {
 			health += " (" + truncateText(m.LastError, 40) + ")"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", name, health, state, m.Addr, gpu, vram, loaded, inflight, version, m.UUID)
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", name, health, state, m.Addr, gpu, vram, loaded, inflight, version, m.UUID)
 	}
 	_ = w.Flush()
 }
@@ -466,6 +504,7 @@ func newClusterCodeCmd() *cobra.Command {
 
 func newClusterNodesCmd() *cobra.Command {
 	var asJSON bool
+	var wide bool
 	cmd := &cobra.Command{
 		Use:   "nodes",
 		Short: "List cluster members",
@@ -482,12 +521,268 @@ func newClusterNodesCmd() *cobra.Command {
 			if asJSON {
 				return printJSON(v.Members)
 			}
+			if wide {
+				printClusterMembersWide(v.Members)
+				return nil
+			}
 			printClusterMembers(v.Members)
 			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print the raw JSON list")
+	cmd.Flags().BoolVar(&wide, "wide", false, "include architecture, Docker runtime, and RDMA columns")
 	return cmd
+}
+
+func printClusterMembersWide(members []cluster.NodeView) {
+	fprintClusterMembersWide(os.Stdout, members)
+}
+
+func fprintClusterMembersWide(out io.Writer, members []cluster.NodeView) {
+	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	_, _ = fmt.Fprintln(w, "NAME\tHEALTH\tSTATE\tADDRESS\tGPU\tVRAM\tLOADED\tINFLIGHT\tVERSION\tARCH\tDOCKER\tRDMA\tUUID")
+	for _, m := range members {
+		name := m.Name
+		if m.Local {
+			name += " (this node)"
+		}
+		state, gpu, vram, loaded, inflight, version, arch, dockerCol, rdmaCol := "-", "-", "-", "-", "-", "-", "-", "-", "-"
+		if m.StatusScope == "connectivity_only" {
+			state = "Master-managed"
+		}
+		if st := m.Status; st != nil {
+			state = string(st.State)
+			if !st.Licensed {
+				state += " (node quota exceeded)"
+			}
+			if len(st.GPUs) > 0 {
+				gpu = st.GPUs[0].Name
+				if len(st.GPUs) > 1 {
+					gpu = fmt.Sprintf("%s x%d", gpu, len(st.GPUs))
+				}
+			}
+			if total := st.VRAMTotal(); total > 0 {
+				vram = fmt.Sprintf("%.1f/%.1f GB", float64(total-st.VRAMFree())/(1<<30), float64(total)/(1<<30))
+			}
+			n := 0
+			for _, ms := range st.Models {
+				if ms.Loaded || ms.Loading {
+					n++
+				}
+			}
+			loaded = fmt.Sprintf("%d/%d", n, len(st.Models))
+			inflight = fmt.Sprintf("%d", st.Inflight)
+			version = st.Version
+			if st.OS != "" && st.Arch != "" {
+				arch = st.OS + "/" + st.Arch
+			} else if st.Arch != "" {
+				arch = st.Arch
+			}
+			if st.Capabilities != nil {
+				dockerCol = formatDockerSummary(st.Capabilities.Docker)
+				rdmaCol = formatInterconnectSummary(st.Capabilities.Network)
+			}
+		}
+		health := string(m.Health)
+		if m.LastError != "" && !m.Online {
+			health += " (" + truncateText(m.LastError, 40) + ")"
+		}
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", name, health, state, m.Addr, gpu, vram, loaded, inflight, version, arch, dockerCol, rdmaCol, m.UUID)
+	}
+	_ = w.Flush()
+}
+
+func newClusterCapabilitiesCmd() *cobra.Command {
+	var refresh bool
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "capabilities",
+		Short: "Inspect container runtime, RDMA/RoCE interconnect, and OS baseline across cluster nodes (Enterprise)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := newClusterClient()
+			if err != nil {
+				return err
+			}
+			method, path := http.MethodGet, "/api/cluster/capabilities"
+			if refresh {
+				method, path = http.MethodPost, "/api/cluster/capabilities/refresh"
+			}
+			var out cluster.ClusterCapabilitiesView
+			if err := c.do(method, path, nil, &out); err != nil {
+				return err
+			}
+			if asJSON {
+				return printJSON(out)
+			}
+			printClusterCapabilities(os.Stdout, out)
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&refresh, "refresh", false, "force a fresh local capability probe (subject to 2s cooldown)")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print the raw JSON response")
+	return cmd
+}
+
+func printClusterCapabilities(out io.Writer, view cluster.ClusterCapabilitiesView) {
+	_, _ = fmt.Fprintf(out, "Nodes: %d total (%d online, %d probed)   Docker: %d ready   NVIDIA Runtime: %d ready   RDMA: %d ready   Interconnect: %s\n\n",
+		view.Summary.TotalNodes,
+		view.Summary.OnlineNodes,
+		view.Summary.ProbedNodes,
+		view.Summary.DockerReadyNodes,
+		view.Summary.NVIDIARuntimeReadyNodes,
+		view.Summary.RDMAReadyNodes,
+		view.Summary.RecommendedInterconnect,
+	)
+	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	_, _ = fmt.Fprintln(w, "NODE\tARCH\tGPU/MEM\tDOCKER\tINTERCONNECT\tOS BASELINE")
+	for _, n := range view.Nodes {
+		name := n.Name
+		if n.Local {
+			name += " (this node)"
+		} else if !n.Online {
+			name += " (offline)"
+		}
+		arch := "-"
+		if n.OS != "" && n.Arch != "" {
+			arch = n.OS + "/" + n.Arch
+		} else if n.Arch != "" {
+			arch = n.Arch
+		}
+		gpuMem := "-"
+		if n.GPUName != "" {
+			gpuMem = n.GPUName
+			if n.GPUCount > 1 {
+				gpuMem = fmt.Sprintf("%s x%d", gpuMem, n.GPUCount)
+			}
+			if n.VRAMTotal > 0 {
+				tag := ""
+				if n.UnifiedMem {
+					tag = " UMA"
+				}
+				gpuMem = fmt.Sprintf("%s (%.1f/%.1f GiB%s)", gpuMem, float64(n.VRAMFree)/(1<<30), float64(n.VRAMTotal)/(1<<30), tag)
+			}
+		}
+		if n.Capabilities == nil {
+			reason := n.Reason
+			if reason == "" {
+				reason = "-"
+			}
+			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t-\t-\n", name, arch, gpuMem, reason)
+			continue
+		}
+		caps := n.Capabilities
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
+			name,
+			arch,
+			gpuMem,
+			formatDockerSummary(caps.Docker),
+			formatInterconnectSummary(caps.Network),
+			formatOSBaselineSummary(caps.OSBaseline),
+		)
+	}
+	_ = w.Flush()
+}
+
+func formatDockerSummary(d cluster.DockerCapability) string {
+	if !d.Installed {
+		return "not installed"
+	}
+	if !d.Ready() {
+		if d.Error != "" {
+			return "unavailable (" + d.Error + ")"
+		}
+		return "unavailable"
+	}
+	ver := d.Version
+	if ver == "" {
+		ver = "ready"
+	}
+	switch {
+	case d.NVIDIARuntime && d.NVIDIACDI:
+		return ver + " + nvidia/cdi"
+	case d.NVIDIARuntime:
+		return ver + " + nvidia"
+	case d.NVIDIACDI:
+		return ver + " + cdi"
+	case d.NVIDIAToolkit:
+		return ver + " + nvidia-toolkit"
+	case d.ROCMAvailable:
+		return ver + " + rocm"
+	default:
+		return ver + " (no gpu runtime)"
+	}
+}
+
+func formatInterconnectSummary(n cluster.NetworkCapabilities) string {
+	if n.RDMAReady() {
+		kind := "RoCEv2"
+		if n.InfiniBandAvailable {
+			kind = "IB"
+		}
+		seen := map[string]bool{}
+		var totalLinkDowned uint64
+		for _, dev := range n.RDMADevices {
+			if strings.EqualFold(dev.State, "ACTIVE") && dev.GIDValid && dev.Name != "" {
+				seen[dev.Name] = true
+				totalLinkDowned += dev.LinkDowned
+			}
+		}
+		count := len(seen)
+		if count == 0 {
+			count = len(n.RDMADevices)
+		}
+		detail := fmt.Sprintf("%d dev", count)
+		if totalLinkDowned > 0 {
+			detail += fmt.Sprintf(", link_downed=%d", totalLinkDowned)
+		}
+		if n.MaxLinkMbps >= 1000 {
+			return fmt.Sprintf("%dGbE %s (%s)", n.MaxLinkMbps/1000, kind, detail)
+		}
+		return fmt.Sprintf("%s (%s)", kind, detail)
+	}
+	if n.MaxLinkMbps >= 1000 {
+		return fmt.Sprintf("%dGbE", n.MaxLinkMbps/1000)
+	}
+	if len(n.Interfaces) > 0 {
+		return fmt.Sprintf("%d nic(s)", len(n.Interfaces))
+	}
+	return "-"
+}
+
+func formatOSBaselineSummary(o cluster.OSBaselineInfo) string {
+	if !o.Applicable {
+		return "n/a"
+	}
+	var parts []string
+	if o.MemlockUnlimited {
+		parts = append(parts, "memlock=unlimited")
+	} else if o.MemlockLimitBytes > 0 {
+		parts = append(parts, fmt.Sprintf("memlock=%dMiB", o.MemlockLimitBytes>>20))
+	}
+	if o.ShmTotalBytes > 0 {
+		parts = append(parts, fmt.Sprintf("shm=%.1fGiB", float64(o.ShmTotalBytes)/(1<<30)))
+	}
+	if o.SwapUsedBytes >= 1<<30 {
+		parts = append(parts, fmt.Sprintf("swap=%.1fGiB", float64(o.SwapUsedBytes)/(1<<30)))
+	}
+	if o.GPUUnifiedMemory {
+		parts = append(parts, "UMA")
+	}
+	if o.NVIDIADriverVersion != "" {
+		parts = append(parts, "drv="+o.NVIDIADriverVersion)
+	}
+	if o.BootID != "" {
+		short := o.BootID
+		if len(short) > 8 {
+			short = short[:8]
+		}
+		parts = append(parts, "boot="+short)
+	}
+	if len(parts) == 0 {
+		return "ok"
+	}
+	return strings.Join(parts, ", ")
 }
 
 func newClusterDiscoveredCmd() *cobra.Command {

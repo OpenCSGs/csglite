@@ -9441,6 +9441,90 @@
         "description": " Public Slave workers may update their own resources and authorization, but changing routing_mode, prefer_local or affinity_max_queue returns 403 master_required. Public workers are controlled by the joined Master automatically. managed_by is derived, not a separate opt-in. Legacy empty/current-Master values are ignored, other values return 400. accept_work and state pause execution without revoking control; leaving the cluster ends control."
       }
     },
+    "/api/cluster/capabilities": {
+      "get": {
+        "tags": [
+          "Cluster"
+        ],
+        "summary": "Get container runtime, RDMA/RoCE interconnect, and OS baseline capabilities across cluster nodes",
+        "description": "Enterprise-only endpoint gated by `feature.lite.distributed_cluster`. Probes this node on demand (30s TTL cache) and aggregates the latest capabilities reported by visible cluster peers. On a Public Slave worker, only the local node and the connectivity-only Master entry are returned.",
+        "operationId": "getClusterCapabilities",
+        "responses": {
+          "200": {
+            "description": "Cluster capability summary and per-node capabilities.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClusterCapabilitiesView"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Enterprise license required (`code: feature_not_licensed`, `feature: feature.lite.distributed_cluster`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClusterErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The cluster feature is disabled in this process (CSGHUB_LITE_CLUSTER_DISABLED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClusterErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cluster/capabilities/refresh": {
+      "post": {
+        "tags": [
+          "Cluster"
+        ],
+        "summary": "Refresh local node container, interconnect, and OS baseline capabilities",
+        "description": "Enterprise-only endpoint gated by `feature.lite.distributed_cluster`. Triggers a fresh local capability probe (subject to a 2-second cooldown) and returns the updated cluster capabilities view.",
+        "operationId": "refreshClusterCapabilities",
+        "responses": {
+          "200": {
+            "description": "Updated cluster capability summary and per-node capabilities.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClusterCapabilitiesView"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Enterprise license required (`code: feature_not_licensed`, `feature: feature.lite.distributed_cluster`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClusterErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The cluster feature is disabled in this process (CSGHUB_LITE_CLUSTER_DISABLED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClusterErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/cluster/v1/join": {
       "post": {
         "tags": [
@@ -21171,6 +21255,9 @@
           "time"
         ],
         "properties": {
+          "capabilities": {
+            "$ref": "#/components/schemas/ClusterNodeCapabilities"
+          },
           "uuid": {
             "type": "string"
           },
@@ -21524,6 +21611,10 @@
           "discovered_count": {
             "type": "integer"
           },
+          "distributed_cluster_enabled": {
+            "type": "boolean",
+            "description": "Whether the Enterprise distributed cluster feature (`feature.lite.distributed_cluster`) is licensed and active on this node."
+          },
           "model_source_mixed": {
             "type": "boolean",
             "description": "True when members download models from different sources; sync is refused until they agree."
@@ -21554,6 +21645,208 @@
           "public_listen_addr": {
             "type": "string",
             "description": "Dedicated inference-only listener; complete management API stays on the main private listener."
+          }
+        }
+      },
+      "ClusterNodeCapabilities": {
+        "type": "object",
+        "description": "Container runtime, high-speed interconnect/RDMA, and OS baseline limits probed on a node when Enterprise distributed cluster is enabled.",
+        "required": [
+          "probed_at",
+          "docker",
+          "network",
+          "os_baseline"
+        ],
+        "properties": {
+          "probed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "docker": {
+            "type": "object",
+            "required": [
+              "installed",
+              "running",
+              "socket_accessible",
+              "nvidia_runtime",
+              "nvidia_cdi",
+              "nvidia_toolkit"
+            ],
+            "properties": {
+              "installed": { "type": "boolean" },
+              "running": { "type": "boolean" },
+              "socket_accessible": { "type": "boolean" },
+              "version": { "type": "string" },
+              "architecture": { "type": "string" },
+              "storage_driver": { "type": "string" },
+              "default_runtime": { "type": "string" },
+              "nvidia_runtime": { "type": "boolean" },
+              "nvidia_cdi": { "type": "boolean" },
+              "nvidia_toolkit": { "type": "boolean" },
+              "rocm_available": { "type": "boolean" },
+              "rootless": { "type": "boolean" },
+              "error": { "type": "string" }
+            }
+          },
+          "network": {
+            "type": "object",
+            "required": [
+              "interfaces",
+              "rdma_devices",
+              "rdma_verbs_available",
+              "roce_available",
+              "infiniband_available"
+            ],
+            "properties": {
+              "interfaces": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["name"],
+                  "properties": {
+                    "name": { "type": "string" },
+                    "state": { "type": "string" },
+                    "mtu": { "type": "integer" },
+                    "speed_mbps": { "type": "integer" },
+                    "ipv4_addrs": {
+                      "type": "array",
+                      "items": { "type": "string" }
+                    },
+                    "ipv4_cidrs": {
+                      "type": "array",
+                      "items": { "type": "string" }
+                    },
+                    "ipv6_addrs": {
+                      "type": "array",
+                      "items": { "type": "string" }
+                    },
+                    "link_layer": { "type": "string" },
+                    "rdma_device": { "type": "string" }
+                  }
+                }
+              },
+              "rdma_devices": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["name"],
+                  "properties": {
+                    "name": { "type": "string" },
+                    "port": { "type": "integer" },
+                    "state": { "type": "string" },
+                    "link_layer": { "type": "string" },
+                    "rate": { "type": "string" },
+                    "rate_mbps": { "type": "integer" },
+                    "net_dev": { "type": "string" },
+                    "gid_valid": { "type": "boolean" },
+                    "rocev2_ipv4_gid": { "type": "boolean" },
+                    "link_downed": { "type": "integer" }
+                  }
+                }
+              },
+              "rdma_verbs_available": { "type": "boolean" },
+              "roce_available": { "type": "boolean" },
+              "infiniband_available": { "type": "boolean" },
+              "max_link_mbps": { "type": "integer" },
+              "recommended_ifaces": {
+                "type": "array",
+                "items": { "type": "string" }
+              }
+            }
+          },
+          "os_baseline": {
+            "type": "object",
+            "required": ["applicable"],
+            "properties": {
+              "applicable": { "type": "boolean" },
+              "kernel_version": { "type": "string" },
+              "boot_id": { "type": "string" },
+              "nvidia_driver_version": { "type": "string" },
+              "cgroup_v2": { "type": "boolean" },
+              "memlock_limit_bytes": { "type": "integer" },
+              "memlock_unlimited": { "type": "boolean" },
+              "nofile_limit": { "type": "integer" },
+              "vm_max_map_count": { "type": "integer" },
+              "arp_ignore": { "type": "integer" },
+              "arp_announce": { "type": "integer" },
+              "rp_filter": { "type": "integer" },
+              "shm_total_bytes": { "type": "integer" },
+              "shm_free_bytes": { "type": "integer" },
+              "swap_total_bytes": { "type": "integer" },
+              "swap_used_bytes": { "type": "integer" },
+              "hugepages_total": { "type": "integer" },
+              "hugepages_free": { "type": "integer" },
+              "hugepage_size_bytes": { "type": "integer" },
+              "numa_nodes": { "type": "integer" },
+              "gpu_unified_memory": { "type": "boolean" }
+            }
+          }
+        }
+      },
+      "ClusterCapabilitiesView": {
+        "type": "object",
+        "required": [
+          "in_cluster",
+          "summary",
+          "nodes"
+        ],
+        "properties": {
+          "in_cluster": { "type": "boolean" },
+          "mode": { "type": "string" },
+          "summary": {
+            "type": "object",
+            "required": [
+              "total_nodes",
+              "online_nodes",
+              "probed_nodes",
+              "docker_ready_nodes",
+              "nvidia_runtime_ready_nodes",
+              "rdma_ready_nodes"
+            ],
+            "properties": {
+              "total_nodes": { "type": "integer" },
+              "online_nodes": { "type": "integer" },
+              "probed_nodes": { "type": "integer" },
+              "docker_ready_nodes": { "type": "integer" },
+              "nvidia_runtime_ready_nodes": { "type": "integer" },
+              "rdma_ready_nodes": { "type": "integer" },
+              "recommended_interconnect": { "type": "string" }
+            }
+          },
+          "nodes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "uuid",
+                "name",
+                "local",
+                "online",
+                "gpu_count",
+                "vram_total",
+                "vram_free",
+                "probed"
+              ],
+              "properties": {
+                "uuid": { "type": "string" },
+                "name": { "type": "string" },
+                "local": { "type": "boolean" },
+                "online": { "type": "boolean" },
+                "os": { "type": "string" },
+                "arch": { "type": "string" },
+                "gpu_name": { "type": "string" },
+                "gpu_count": { "type": "integer" },
+                "vram_total": { "type": "integer" },
+                "vram_free": { "type": "integer" },
+                "unified_memory": { "type": "boolean" },
+                "status_scope": { "type": "string" },
+                "probed": { "type": "boolean" },
+                "reason": { "type": "string" },
+                "capabilities": {
+                  "$ref": "#/components/schemas/ClusterNodeCapabilities"
+                }
+              }
+            }
           }
         }
       },
