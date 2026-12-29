@@ -244,6 +244,24 @@ func TestAlignLlamaRuntimeRespectsAutoInstallOptOut(t *testing.T) {
 	assertEmptyDir(t, tempDir)
 }
 
+func TestAlignLlamaRuntimeNoOpWhenLlamaServerAbsent(t *testing.T) {
+	// A --no-engine node (such as a GB10 Docker worker) has no llama-server
+	// installed; self-upgrade alignment must remain a no-op and never download one.
+	emptyBin := t.TempDir()
+	t.Setenv("PATH", emptyBin)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+	t.Setenv("CSGHUB_LITE_LLAMA_SERVER", "")
+	t.Setenv("CSGHUB_LITE_LLAMA_SERVER_INSTALL_DIR", "")
+	t.Setenv("CSGHUB_LITE_AUTO_INSTALL_LLAMA_SERVER", "")
+
+	tempDir := t.TempDir()
+	if err := AlignLlamaRuntime(context.Background(), tempDir); err != nil {
+		t.Fatalf("AlignLlamaRuntime() on --no-engine host = %v, want nil", err)
+	}
+	assertEmptyDir(t, tempDir)
+}
+
 func TestCanReplaceLlamaServer(t *testing.T) {
 	dir := t.TempDir()
 	if !canReplaceLlamaServer(dir) {

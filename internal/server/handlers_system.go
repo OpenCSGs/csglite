@@ -984,7 +984,10 @@ func isNVIDIAUnifiedMemoryGPU(name string) bool {
 	name = strings.ToLower(name)
 	return strings.Contains(name, "gb10") ||
 		strings.Contains(name, "grace blackwell") ||
-		strings.Contains(name, "dgx spark")
+		strings.Contains(name, "dgx spark") ||
+		strings.Contains(name, "jetson") ||
+		strings.Contains(name, "orin") ||
+		strings.Contains(name, "thor")
 }
 
 func getROCmGPUInfo(systemMemoryTotal uint64) (gpuInfo, bool) {

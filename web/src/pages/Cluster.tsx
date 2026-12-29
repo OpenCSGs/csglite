@@ -46,6 +46,7 @@ import { DeploymentMessage } from "../components/DeploymentMessage";
 import { InfoTooltip } from "../components/InfoTooltip";
 import { ClusterWorkerHeader } from "../components/ClusterWorkerHeader";
 import { ClusterWorkerOverview } from "../components/ClusterWorkerOverview";
+import { ClusterCapabilitiesCard } from "../components/ClusterCapabilitiesCard";
 import { ClusterDeploymentControls } from "../components/ClusterDeployments";
 import { nodeMemory, clusterAcceleratorMemory, formatMemory, formatMemoryPair } from "../clusterMemory";
 import { deploymentProgress } from "../deploymentModels";
@@ -1222,7 +1223,12 @@ function InCluster({ view }: { view: ClusterView }) {
         <TabButton tab="settings" label={t("cluster.tabSettings")} onSelect={() => openSettingsTab(view.settings)} />
       </div>}
 
-      {activeTab.value === "overview" && (view.mode === "worker" ? <ClusterWorkerOverview view={view} /> : <OverviewSection view={view} />)}
+      {activeTab.value === "overview" && (
+        <div class="space-y-6">
+          {view.mode === "worker" ? <ClusterWorkerOverview view={view} /> : <OverviewSection view={view} />}
+          <ClusterCapabilitiesCard view={view} />
+        </div>
+      )}
       {activeTab.value === "discovered" && (!view.mode || view.mode === "lan") && <DiscoveredSection />}
       {activeTab.value === "models" && view.mode !== "worker" && <ModelsSection view={view} />}
       {activeTab.value === "settings" && <SettingsSection view={view} />}

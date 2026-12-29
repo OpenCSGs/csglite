@@ -613,5 +613,15 @@ func (a *adminAPI) HandleNodePull(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, job)
 }
 
+// HandleCapabilities is GET /api/cluster/capabilities.
+func (a *adminAPI) HandleCapabilities(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, a.m.Capabilities(r.Context(), false))
+}
+
+// HandleCapabilitiesRefresh is POST /api/cluster/capabilities/refresh.
+func (a *adminAPI) HandleCapabilitiesRefresh(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, a.m.Capabilities(r.Context(), true))
+}
+
 // ExplainString is a short human summary used in logs.
 func ExplainString(ex Explain) string { return fmt.Sprintf("%s: %s", ex.Model, summarizeExplain(ex)) }

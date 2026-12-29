@@ -65,6 +65,10 @@ type ClusterView struct {
 	// admission code activates it; POST /api/cluster/enable does so
 	// explicitly.
 	Active bool `json:"active"`
+	// DistributedClusterEnabled reports whether the Enterprise distributed
+	// cluster feature (container/interconnect probing and orchestration) is
+	// licensed on this node.
+	DistributedClusterEnabled bool `json:"distributed_cluster_enabled"`
 }
 
 // SummaryNode is a compact card for the dashboard.
@@ -189,18 +193,19 @@ func (m *Manager) memberViews(ctx context.Context, withStatus bool) []NodeView {
 func (m *Manager) View(ctx context.Context) ClusterView {
 	members := m.memberViews(ctx, true)
 	v := ClusterView{
-		Mode:               m.mode(),
-		Node:               m.selfView(),
-		Cluster:            m.store.Cluster(),
-		NodeLimit:          m.NodeLimit(),
-		Licensed:           m.opts.Host.Licensed(),
-		JoinTokenAvailable: m.store.JoinToken() != "",
-		Settings:           m.effectiveSettings(),
-		Members:            members,
-		DiscoveredCount:    len(m.dir.Discovered(discoveredMaxAge)),
-		AutoForm:           m.AutoFormEnabled(),
-		AutoFormPaused:     m.AutoFormEnabled() && m.store.Settings().AutoFormPaused,
-		Active:             m.Active(),
+		Mode:                      m.mode(),
+		Node:                      m.selfView(),
+		Cluster:                   m.store.Cluster(),
+		NodeLimit:                 m.NodeLimit(),
+		Licensed:                  m.opts.Host.Licensed(),
+		JoinTokenAvailable:        m.store.JoinToken() != "",
+		Settings:                  m.effectiveSettings(),
+		Members:                   members,
+		DiscoveredCount:           len(m.dir.Discovered(discoveredMaxAge)),
+		AutoForm:                  m.AutoFormEnabled(),
+		AutoFormPaused:            m.AutoFormEnabled() && m.store.Settings().AutoFormPaused,
+		Active:                    m.Active(),
+		DistributedClusterEnabled: m.distributedClusterEnabled(),
 	}
 	switch v.Mode {
 	case "worker":
@@ -343,6 +348,171 @@ func (m *Manager) Recommendations(ctx context.Context) []Recommendation {
 			out = append(out, Recommendation{Model: cm.ID, NodeUUID: best.UUID, NodeName: best.Name, Reason: "model is served by one node only; a second replica lets the scheduler balance and fail over", ReasonDetail: &SchedulingReason{Code: "second_replica"}})
 		}
 	}
+	return out
+}
+
+// NodeCapabilitiesView is one member's container, interconnect, and OS baseline
+// view returned by GET /api/cluster/capabilities.
+type NodeCapabilitiesView struct {
+	UUID         string            `json:"uuid"`
+	Name         string            `json:"name"`
+	Local        bool              `json:"local"`
+	Online       bool              `json:"online"`
+	OS           string            `json:"os,omitempty"`
+	Arch         string            `json:"arch,omitempty"`
+	GPUName      string            `json:"gpu_name,omitempty"`
+	GPUCount     int               `json:"gpu_count"`
+	VRAMTotal    uint64            `json:"vram_total"`
+	VRAMFree     uint64            `json:"vram_free"`
+	UnifiedMem   bool              `json:"unified_memory,omitempty"`
+	StatusScope  string            `json:"status_scope,omitempty"`
+	Probed       bool              `json:"probed"`
+	Reason       string            `json:"reason,omitempty"`
+	Capabilities *NodeCapabilities `json:"capabilities,omitempty"`
+}
+
+// CapabilitiesSummary aggregates cluster-wide container and interconnect readiness.
+type CapabilitiesSummary struct {
+	TotalNodes              int    `json:"total_nodes"`
+	OnlineNodes             int    `json:"online_nodes"`
+	ProbedNodes             int    `json:"probed_nodes"`
+	DockerReadyNodes        int    `json:"docker_ready_nodes"`
+	NVIDIARuntimeReadyNodes int    `json:"nvidia_runtime_ready_nodes"`
+	RDMAReadyNodes          int    `json:"rdma_ready_nodes"`
+	RecommendedInterconnect string `json:"recommended_interconnect,omitempty"`
+}
+
+// ClusterCapabilitiesView is the response body for GET /api/cluster/capabilities
+// and POST /api/cluster/capabilities/refresh.
+type ClusterCapabilitiesView struct {
+	InCluster bool                   `json:"in_cluster"`
+	Mode      string                 `json:"mode,omitempty"`
+	Summary   CapabilitiesSummary    `json:"summary"`
+	Nodes     []NodeCapabilitiesView `json:"nodes"`
+}
+
+// Capabilities returns container, interconnect, and OS baseline capabilities for
+// this node (on-demand probed, with optional cooldown-protected refresh) plus
+// the latest reported capabilities of every visible cluster peer.
+func (m *Manager) Capabilities(ctx context.Context, refresh bool) ClusterCapabilitiesView {
+	var localCaps *NodeCapabilities
+	if m.nodeProbe != nil {
+		if refresh {
+			localCaps = m.nodeProbe.Refresh(ctx, m.context())
+			m.invalidateLocalStatus()
+			if m.mode() == "worker" {
+				m.pushPublicStatus()
+			}
+		} else {
+			localCaps = m.nodeProbe.Get(ctx, m.context())
+		}
+	}
+
+	views := m.memberViews(ctx, true)
+	mode := m.mode()
+	out := ClusterCapabilitiesView{
+		InCluster: m.store.Cluster() != nil,
+		Mode:      mode,
+		Nodes:     make([]NodeCapabilitiesView, 0, len(views)),
+	}
+
+	onlineProbed := 0
+	allIB, allRoCE, anyUpEth := true, true, false
+	for _, mv := range views {
+		if mode == "worker" && !mv.Local && mv.StatusScope != "connectivity_only" {
+			continue
+		}
+		item := NodeCapabilitiesView{
+			UUID:        mv.UUID,
+			Name:        mv.Name,
+			Local:       mv.Local,
+			Online:      mv.Online,
+			StatusScope: mv.StatusScope,
+		}
+		if mv.StatusScope == "connectivity_only" {
+			item.Reason = "connectivity_only"
+			out.Nodes = append(out.Nodes, item)
+			continue
+		}
+
+		out.Summary.TotalNodes++
+		if mv.Online {
+			out.Summary.OnlineNodes++
+		}
+
+		var caps *NodeCapabilities
+		if st := mv.Status; st != nil {
+			item.OS = st.OS
+			item.Arch = st.Arch
+			item.GPUCount = len(st.GPUs)
+			if len(st.GPUs) > 0 {
+				item.GPUName = st.GPUs[0].Name
+			}
+			item.VRAMTotal = st.VRAMTotal()
+			item.VRAMFree = st.VRAMFree()
+			item.UnifiedMem = statusHasUnifiedMemory(st)
+			if mv.Local && localCaps != nil {
+				cp := cloneCapabilities(localCaps)
+				cp.OSBaseline.GPUUnifiedMemory = item.UnifiedMem
+				caps = cp
+			} else if st.Capabilities != nil {
+				caps = cloneCapabilities(st.Capabilities)
+			}
+		} else if mv.Local && localCaps != nil {
+			caps = cloneCapabilities(localCaps)
+		}
+
+		if caps != nil {
+			item.Probed = true
+			item.Capabilities = caps
+			if !mv.Online {
+				item.Reason = "offline"
+			} else {
+				onlineProbed++
+				out.Summary.ProbedNodes++
+				if caps.Docker.Ready() {
+					out.Summary.DockerReadyNodes++
+				}
+				if caps.Docker.NVIDIAReady() {
+					out.Summary.NVIDIARuntimeReadyNodes++
+				}
+				if caps.Network.RDMAReady() {
+					out.Summary.RDMAReadyNodes++
+				}
+				if !caps.Network.RDMAVerbsAvailable || !caps.Network.InfiniBandAvailable {
+					allIB = false
+				}
+				if !caps.Network.RDMAVerbsAvailable || !caps.Network.RoCEAvailable {
+					allRoCE = false
+				}
+				for _, iface := range caps.Network.Interfaces {
+					if strings.EqualFold(iface.State, "up") {
+						anyUpEth = true
+						break
+					}
+				}
+			}
+		} else if !mv.Online {
+			item.Reason = "offline"
+		} else {
+			item.Reason = "not_reported"
+		}
+
+		out.Nodes = append(out.Nodes, item)
+	}
+
+	allOnlineProbed := onlineProbed > 0 && onlineProbed == out.Summary.OnlineNodes
+	switch {
+	case allOnlineProbed && allIB:
+		out.Summary.RecommendedInterconnect = "infiniband"
+	case allOnlineProbed && allRoCE:
+		out.Summary.RecommendedInterconnect = "roce"
+	case onlineProbed > 0 && anyUpEth:
+		out.Summary.RecommendedInterconnect = "ethernet"
+	default:
+		out.Summary.RecommendedInterconnect = "none"
+	}
+
 	return out
 }
 

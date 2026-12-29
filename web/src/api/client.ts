@@ -3441,6 +3441,7 @@ export interface ClusterNodeStatus {
   engines?: ClusterEngineStatus[];
   resource_limits?: InferenceResourceLimits;
   deployment_keep_alive?: boolean;
+  capabilities?: ClusterNodeCapabilities;
   uuid: string;
   name: string;
   version: string;
@@ -3510,6 +3511,123 @@ export interface ClusterView {
   auto_form_paused?: boolean;
   /** False while the node is dormant: no listener, no multicast, no polling. */
   active?: boolean;
+  /** True when the Enterprise distributed cluster feature is licensed and active. */
+  distributed_cluster_enabled?: boolean;
+}
+
+export interface ClusterDockerCapability {
+  installed: boolean;
+  running: boolean;
+  socket_accessible: boolean;
+  version?: string;
+  architecture?: string;
+  storage_driver?: string;
+  default_runtime?: string;
+  nvidia_runtime: boolean;
+  nvidia_cdi: boolean;
+  nvidia_toolkit?: boolean;
+  rocm_available?: boolean;
+  rootless?: boolean;
+  error?: string;
+}
+
+export interface ClusterNetInterfaceInfo {
+  name: string;
+  state?: string;
+  mtu?: number;
+  speed_mbps?: number;
+  ipv4_addrs?: string[];
+  ipv4_cidrs?: string[];
+  ipv6_addrs?: string[];
+  link_layer?: string;
+  rdma_device?: string;
+}
+
+export interface ClusterRDMADeviceInfo {
+  name: string;
+  port?: number;
+  state?: string;
+  link_layer?: string;
+  rate?: string;
+  rate_mbps?: number;
+  net_dev?: string;
+  gid_valid?: boolean;
+  rocev2_ipv4_gid?: boolean;
+  link_downed?: number;
+}
+
+export interface ClusterOSBaselineInfo {
+  applicable: boolean;
+  kernel_version?: string;
+  boot_id?: string;
+  nvidia_driver_version?: string;
+  cgroup_v2?: boolean;
+  memlock_limit_bytes?: number;
+  memlock_unlimited?: boolean;
+  nofile_limit?: number;
+  vm_max_map_count?: number;
+  arp_ignore?: number;
+  arp_announce?: number;
+  rp_filter?: number;
+  shm_total_bytes?: number;
+  shm_free_bytes?: number;
+  swap_total_bytes?: number;
+  swap_used_bytes?: number;
+  hugepages_total?: number;
+  hugepages_free?: number;
+  hugepage_size_bytes?: number;
+  numa_nodes?: number;
+  gpu_unified_memory?: boolean;
+}
+
+export interface ClusterNodeCapabilities {
+  probed_at: string;
+  docker: ClusterDockerCapability;
+  network: {
+    interfaces: ClusterNetInterfaceInfo[];
+    rdma_devices: ClusterRDMADeviceInfo[];
+    rdma_verbs_available: boolean;
+    roce_available: boolean;
+    infiniband_available: boolean;
+    max_link_mbps?: number;
+    recommended_ifaces?: string[];
+  };
+  os_baseline: ClusterOSBaselineInfo;
+}
+
+export interface ClusterNodeCapabilitiesView {
+  uuid: string;
+  name: string;
+  local: boolean;
+  online: boolean;
+  os?: string;
+  arch?: string;
+  gpu_name?: string;
+  gpu_count: number;
+  vram_total: number;
+  vram_free: number;
+  unified_memory?: boolean;
+  status_scope?: "connectivity_only";
+  probed: boolean;
+  reason?: string;
+  capabilities?: ClusterNodeCapabilities;
+}
+
+export interface ClusterCapabilitiesSummary {
+  total_nodes: number;
+  online_nodes: number;
+  probed_nodes: number;
+  docker_ready_nodes: number;
+  nvidia_runtime_ready_nodes: number;
+  rdma_ready_nodes: number;
+  recommended_interconnect?: string;
+}
+
+export interface ClusterCapabilitiesView {
+  in_cluster: boolean;
+  mode?: string;
+  summary: ClusterCapabilitiesSummary;
+  nodes: ClusterNodeCapabilitiesView[];
 }
 
 export interface ClusterCreateResponse {
@@ -3633,6 +3751,14 @@ export function getClusterSummary(): Promise<ClusterSummary> {
 
 export function getCluster(): Promise<ClusterView> {
   return fetchJSONWithApiError<ClusterView>("/api/cluster", { cache: "no-store" });
+}
+
+export function getClusterCapabilities(): Promise<ClusterCapabilitiesView> {
+  return fetchJSONWithApiError<ClusterCapabilitiesView>("/api/cluster/capabilities", { cache: "no-store" });
+}
+
+export function refreshClusterCapabilities(): Promise<ClusterCapabilitiesView> {
+  return fetchJSONWithApiError<ClusterCapabilitiesView>("/api/cluster/capabilities/refresh", { method: "POST" });
 }
 
 export function createCluster(name: string): Promise<ClusterCreateResponse> {

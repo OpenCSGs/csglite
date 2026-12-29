@@ -159,6 +159,10 @@ func (h *clusterHost) Licensed() bool {
 	return h.s.license != nil && h.s.license.State().Licensed()
 }
 
+func (h *clusterHost) DistributedClusterEnabled() bool {
+	return h.s.license != nil && h.s.license.Enabled(license.FeatureDistributedCluster)
+}
+
 func (h *clusterHost) NodeLimit() int {
 	if h.s.license == nil {
 		return license.QuotaMaxClusterNodes.CommunityValue

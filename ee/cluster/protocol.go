@@ -213,19 +213,20 @@ type ResourceLimits struct {
 
 // Status is everything a node tells its peers about itself.
 type Status struct {
-	NodeStateManagement    bool           `json:"node_state_management,omitempty"`
-	ModelManagement        bool           `json:"model_management,omitempty"`
-	ManagedBy              string         `json:"managed_by,omitempty"`
-	DeploymentCapable      bool           `json:"deployment_capable,omitempty"`
-	DeploymentConfigurable bool           `json:"deployment_configurable,omitempty"`
-	DeploymentKeepAlive    bool           `json:"deployment_keep_alive,omitempty"`
-	Engines                []EngineStatus `json:"engines,omitempty"`
-	ResourceLimits         ResourceLimits `json:"resource_limits,omitempty"`
-	UUID                   string         `json:"uuid"`
-	Name                   string         `json:"name"`
-	Version                string         `json:"version"`
-	Protocol               int            `json:"protocol"`
-	ClusterUUID            string         `json:"cluster_uuid,omitempty"`
+	NodeStateManagement    bool              `json:"node_state_management,omitempty"`
+	ModelManagement        bool              `json:"model_management,omitempty"`
+	ManagedBy              string            `json:"managed_by,omitempty"`
+	DeploymentCapable      bool              `json:"deployment_capable,omitempty"`
+	DeploymentConfigurable bool              `json:"deployment_configurable,omitempty"`
+	DeploymentKeepAlive    bool              `json:"deployment_keep_alive,omitempty"`
+	Engines                []EngineStatus    `json:"engines,omitempty"`
+	ResourceLimits         ResourceLimits    `json:"resource_limits,omitempty"`
+	Capabilities           *NodeCapabilities `json:"capabilities,omitempty"`
+	UUID                   string            `json:"uuid"`
+	Name                   string            `json:"name"`
+	Version                string            `json:"version"`
+	Protocol               int               `json:"protocol"`
+	ClusterUUID            string            `json:"cluster_uuid,omitempty"`
 	// Licensed reports whether cluster size fits this node's quota, in either edition.
 	// ClusterView.Licensed separately reports the Enterprise license.
 	Licensed    bool          `json:"licensed"`
@@ -278,28 +279,72 @@ func (s *Status) HoldsModel(id string) bool {
 	return false
 }
 
-// VRAMFree sums free memory across GPUs.
+// VRAMFree sums free memory across GPUs while guaranteeing 0 <= VRAMFree <= VRAMTotal.
+// Shared-memory GPUs whose driver cannot report VRAM usage directly (such as
+// NVIDIA GB10 unified memory) derive free memory from host RAM, counted once
+// across any shared GPU entries and capped by the GPU's reported total.
 func (s *Status) VRAMFree() uint64 {
 	if s == nil {
 		return 0
 	}
 	var free uint64
+	sharedCounted := false
 	for _, g := range s.GPUs {
-		if g.VRAMTotal > g.VRAMUsed {
-			free += g.VRAMTotal - g.VRAMUsed
+		if !g.Shared {
+			if g.VRAMTotal > g.VRAMUsed {
+				free += g.VRAMTotal - g.VRAMUsed
+			}
+			continue
+		}
+		if sharedCounted {
+			continue
+		}
+		sharedCounted = true
+		gt := g.VRAMTotal
+		if gt == 0 && s.RAM.Total > 0 {
+			gt = s.RAM.Total
+		}
+		if !g.UsageKnown && s.RAM.Total > 0 {
+			var ramFree uint64
+			if s.RAM.Total > s.RAM.Used {
+				ramFree = s.RAM.Total - s.RAM.Used
+			}
+			if gt > 0 && ramFree > gt {
+				free += gt
+			} else {
+				free += ramFree
+			}
+			continue
+		}
+		if gt > g.VRAMUsed {
+			free += gt - g.VRAMUsed
 		}
 	}
 	return free
 }
 
-// VRAMTotal sums memory across GPUs.
+// VRAMTotal sums memory across GPUs. Shared-memory GPUs count the shared pool
+// at most once and fall back to host RAM when the driver leaves vram_total 0.
 func (s *Status) VRAMTotal() uint64 {
 	if s == nil {
 		return 0
 	}
 	var total uint64
+	sharedCounted := false
 	for _, g := range s.GPUs {
-		total += g.VRAMTotal
+		if !g.Shared {
+			total += g.VRAMTotal
+			continue
+		}
+		if sharedCounted {
+			continue
+		}
+		sharedCounted = true
+		gt := g.VRAMTotal
+		if gt == 0 && s.RAM.Total > 0 {
+			gt = s.RAM.Total
+		}
+		total += gt
 	}
 	return total
 }

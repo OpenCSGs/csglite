@@ -101,15 +101,20 @@ func TestRefreshWithoutFileIsCommunity(t *testing.T) {
 
 func TestUngatedFeaturesIgnoreTheLicense(t *testing.T) {
 	key := licensetest.NewKey(t)
-	// Shipped catalog: the cluster node cap, the device cap, and the edge model
-	// cap are gated.
+	// Shipped catalog: the cluster node cap, the device cap, the edge model
+	// cap, and the distributed cluster feature are gated.
 	m, _ := newManager(t, key, func(o *license.Options) { o.Catalog = license.Catalog() })
 	gated := license.GatedCatalog()
 	gatedKeys := map[string]bool{}
 	for _, def := range gated {
 		gatedKeys[def.Key] = true
 	}
-	expected := []string{license.QuotaMaxClusterNodes.Key, license.QuotaMaxDevices.Key, license.QuotaMaxEdgeModels.Key}
+	expected := []string{
+		license.QuotaMaxClusterNodes.Key,
+		license.QuotaMaxDevices.Key,
+		license.QuotaMaxEdgeModels.Key,
+		license.FeatureDistributedCluster.Key,
+	}
 	for _, key := range expected {
 		if !gatedKeys[key] {
 			t.Fatalf("shipped catalog gates %v; %s is expected too. Update this test and the docs deliberately", gated, key)
@@ -154,6 +159,12 @@ func TestUngatedFeaturesIgnoreTheLicense(t *testing.T) {
 	ent := m.Verify(licensetest.Encode(t, key, licensetest.Payload(testNow)))
 	if ent.Limit(license.QuotaMaxDevices) != 5 || st.Limit(license.QuotaMaxDevices) != 5 {
 		t.Fatalf("device limit = %d licensed / %d unlicensed, want 5", ent.Limit(license.QuotaMaxDevices), st.Limit(license.QuotaMaxDevices))
+	}
+	if st.Enabled(license.FeatureDistributedCluster) {
+		t.Fatal("distributed cluster feature must be disabled without an Enterprise license")
+	}
+	if !ent.Enabled(license.FeatureDistributedCluster) {
+		t.Fatal("distributed cluster feature must be enabled with a valid Enterprise license")
 	}
 
 	// A license that explicitly disables an ungated feature has no effect on it.
@@ -443,7 +454,7 @@ func TestAPIViewsMirrorState(t *testing.T) {
 		}
 	}
 	full := st.APIState("")
-	if full.GraceUntil == nil || len(full.Features) != 7 {
+	if full.GraceUntil == nil || len(full.Features) != 8 {
 		t.Fatalf("state view %+v", full)
 	}
 	verify.Limits["quota.lite.max_provider_pools"] = 99

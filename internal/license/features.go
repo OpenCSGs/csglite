@@ -56,10 +56,10 @@ type FeatureDefinition struct {
 	Since string
 }
 
-// Catalog entries. QuotaMaxClusterNodes, QuotaMaxDevices and
-// QuotaMaxEdgeModels are gated; every other boolean is enabled regardless of
-// license. The ungated entries are declared so that the issuer registry and
-// this binary agree on the names before a feature moves to EE.
+// Catalog entries. QuotaMaxClusterNodes, QuotaMaxDevices, QuotaMaxEdgeModels
+// and FeatureDistributedCluster are gated; every other boolean is enabled
+// regardless of license. The ungated entries are declared so that the issuer
+// registry and this binary agree on the names before a feature moves to EE.
 var (
 	FeatureProviderPools = FeatureDefinition{
 		Key: featurePrefix + "provider_pools", Type: FeatureTypeBoolean, Gated: false, DefaultValue: true,
@@ -129,6 +129,13 @@ var (
 		Key: quotaPrefix + "max_devices", Type: FeatureTypeInt, Gated: true, DefaultValue: CSGLiteMaxDevices,
 		CommunityValue: CSGLiteMaxDevices, Since: "1.1.0",
 	}
+	// FeatureDistributedCluster unlocks Enterprise multi-node container
+	// capability probing (Docker/NVIDIA runtime, RDMA/RoCE interconnect, OS
+	// baseline) and distributed container inference orchestration.
+	FeatureDistributedCluster = FeatureDefinition{
+		Key: featurePrefix + "distributed_cluster", Type: FeatureTypeBoolean, Gated: true, DefaultValue: true,
+		NavItem: "cluster", Since: "1.1.0",
+	}
 )
 
 var catalog = []FeatureDefinition{
@@ -144,6 +151,7 @@ var catalog = []FeatureDefinition{
 	FeatureEdgeServing,
 	QuotaMaxEdgeModels,
 	QuotaMaxDevices,
+	FeatureDistributedCluster,
 }
 
 // Catalog returns a copy of every registered feature definition.

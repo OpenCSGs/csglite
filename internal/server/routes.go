@@ -6,6 +6,7 @@ import (
 	"github.com/opencsgs/csglite/ee/cluster"
 	"github.com/opencsgs/csglite/internal/csghub"
 	"github.com/opencsgs/csglite/internal/ctxcompress"
+	"github.com/opencsgs/csglite/internal/license"
 )
 
 func (s *Server) routes() http.Handler {
@@ -189,6 +190,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/cluster/explain", s.withCluster(func(m *cluster.Manager) http.HandlerFunc { return m.Admin().HandleExplain }))
 	mux.HandleFunc("GET /api/cluster/recommendations", s.withCluster(func(m *cluster.Manager) http.HandlerFunc { return m.Admin().HandleRecommendations }))
 	mux.HandleFunc("PUT /api/cluster/settings", s.withCluster(func(m *cluster.Manager) http.HandlerFunc { return m.Admin().HandleSettingsUpdate }))
+	mux.HandleFunc("GET /api/cluster/capabilities", s.requireFeature(license.FeatureDistributedCluster)(s.withCluster(func(m *cluster.Manager) http.HandlerFunc { return m.Admin().HandleCapabilities })))
+	mux.HandleFunc("POST /api/cluster/capabilities/refresh", s.requireFeature(license.FeatureDistributedCluster)(s.withCluster(func(m *cluster.Manager) http.HandlerFunc { return m.Admin().HandleCapabilitiesRefresh })))
 	mux.HandleFunc("GET /api/license", s.handleLicenseGet)
 	mux.HandleFunc("GET /api/license/usage", s.handleLicenseDeviceUsage)
 	mux.HandleFunc("PUT /api/license", s.handleLicenseImport)
