@@ -4,16 +4,10 @@
 package cluster
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
-	"io"
 	"net"
 	"net/http"
-	"os"
 	"path"
-	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -62,9 +56,22 @@ func (a *peerAPI) peerMux() http.Handler {
 	mux.HandleFunc("POST /cluster/v1/node/state", a.requirePeer(func(w http.ResponseWriter, r *http.Request) {
 		a.m.nodeStateHandler(r.Header.Get("X-CSGLite-Peer")).ServeHTTP(w, r)
 	}))
+	mux.HandleFunc("POST "+peerPathDistributedAssign, a.requirePeer(func(w http.ResponseWriter, r *http.Request) {
+		a.m.distributedAssignHandler(r.Header.Get("X-CSGLite-Peer")).ServeHTTP(w, r)
+	}))
+	mux.HandleFunc("POST "+peerPathDistributedPreflight, a.requirePeer(func(w http.ResponseWriter, r *http.Request) {
+		a.m.distributedPreflightHandler(r.Header.Get("X-CSGLite-Peer")).ServeHTTP(w, r)
+	}))
+	mux.HandleFunc("POST "+peerPathDistributedProbeTCP, a.requirePeer(func(w http.ResponseWriter, r *http.Request) {
+		a.m.distributedProbeTCPHandler(r.Header.Get("X-CSGLite-Peer")).ServeHTTP(w, r)
+	}))
+	mux.HandleFunc("POST "+peerPathDistributedLogs, a.requirePeer(func(w http.ResponseWriter, r *http.Request) {
+		a.m.distributedLogsHandler(r.Header.Get("X-CSGLite-Peer")).ServeHTTP(w, r)
+	}))
 	mux.Handle(peerPathInference, a.requirePeer(a.handlePeerInference))
 	mux.HandleFunc("GET "+peerPathModelBundle, a.requirePeer(a.handlePeerModelBundle))
 	mux.HandleFunc("GET "+peerPathModelFile, a.requirePeer(a.handlePeerModelFile))
+	mux.HandleFunc("GET "+peerPathDockerImage, a.requirePeer(a.handlePeerDockerImage))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeCodedError(w, http.StatusNotFound, "not a cluster endpoint", "not_found")
 	})
@@ -446,7 +453,8 @@ func (a *peerAPI) handlePeerModelBundle(w http.ResponseWriter, r *http.Request) 
 
 // GET /cluster/v1/model-file?model=<id>&path=<rel> -- one file of a local
 // model, streamed with its SHA-256 in a trailer so the receiver can verify
-// it without a second pass here.
+// it without a second pass here. Supports backward-compatible HTTP Range
+// (206 Partial Content) for resuming multi-100GB shards.
 func (a *peerAPI) handlePeerModelFile(w http.ResponseWriter, r *http.Request) {
 	modelID := strings.TrimSpace(r.URL.Query().Get("model"))
 	rel := strings.TrimSpace(r.URL.Query().Get("path"))
@@ -459,34 +467,7 @@ func (a *peerAPI) handlePeerModelFile(w http.ResponseWriter, r *http.Request) {
 		writeCodedError(w, http.StatusNotFound, err.Error(), "model_not_available")
 		return
 	}
-	var size int64 = -1
-	for _, f := range append(bundle.Files, bundle.Extras...) {
-		if f.Path == rel {
-			size = f.Size
-		}
-	}
-	if size < 0 || !safeRelPath(rel) {
-		writeCodedError(w, http.StatusNotFound, "no such file in the model", "not_found")
-		return
-	}
-	file, err := os.Open(filepath.Join(bundle.Dir, filepath.FromSlash(rel)))
-	if err != nil {
-		writeCodedError(w, http.StatusNotFound, "file is not readable", "not_found")
-		return
-	}
-	defer file.Close()
-	// No Content-Length on purpose: HTTP/1.1 can only carry the digest
-	// trailer with chunked encoding. The receiver knows the size from the
-	// bundle and checks it.
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("X-CSGLite-Size", strconv.FormatInt(size, 10))
-	w.Header().Set("Trailer", SHA256Trailer)
-	w.WriteHeader(http.StatusOK)
-	hasher := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(w, hasher), io.LimitReader(file, size)); err != nil {
-		return
-	}
-	w.Header().Set(SHA256Trailer, hex.EncodeToString(hasher.Sum(nil)))
+	a.m.serveBundleFileWithRange(w, r, bundle)
 }
 
 // safeRelPath accepts only clean, relative, forward-slash paths inside the

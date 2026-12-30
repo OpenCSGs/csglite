@@ -213,20 +213,21 @@ type ResourceLimits struct {
 
 // Status is everything a node tells its peers about itself.
 type Status struct {
-	NodeStateManagement    bool              `json:"node_state_management,omitempty"`
-	ModelManagement        bool              `json:"model_management,omitempty"`
-	ManagedBy              string            `json:"managed_by,omitempty"`
-	DeploymentCapable      bool              `json:"deployment_capable,omitempty"`
-	DeploymentConfigurable bool              `json:"deployment_configurable,omitempty"`
-	DeploymentKeepAlive    bool              `json:"deployment_keep_alive,omitempty"`
-	Engines                []EngineStatus    `json:"engines,omitempty"`
-	ResourceLimits         ResourceLimits    `json:"resource_limits,omitempty"`
-	Capabilities           *NodeCapabilities `json:"capabilities,omitempty"`
-	UUID                   string            `json:"uuid"`
-	Name                   string            `json:"name"`
-	Version                string            `json:"version"`
-	Protocol               int               `json:"protocol"`
-	ClusterUUID            string            `json:"cluster_uuid,omitempty"`
+	NodeStateManagement          bool              `json:"node_state_management,omitempty"`
+	ModelManagement              bool              `json:"model_management,omitempty"`
+	ManagedBy                    string            `json:"managed_by,omitempty"`
+	DeploymentCapable            bool              `json:"deployment_capable,omitempty"`
+	DeploymentConfigurable       bool              `json:"deployment_configurable,omitempty"`
+	DeploymentKeepAlive          bool              `json:"deployment_keep_alive,omitempty"`
+	DistributedDeploymentCapable bool              `json:"distributed_deployment_capable,omitempty"`
+	Engines                      []EngineStatus    `json:"engines,omitempty"`
+	ResourceLimits               ResourceLimits    `json:"resource_limits,omitempty"`
+	Capabilities                 *NodeCapabilities `json:"capabilities,omitempty"`
+	UUID                         string            `json:"uuid"`
+	Name                         string            `json:"name"`
+	Version                      string            `json:"version"`
+	Protocol                     int               `json:"protocol"`
+	ClusterUUID                  string            `json:"cluster_uuid,omitempty"`
 	// Licensed reports whether cluster size fits this node's quota, in either edition.
 	// ClusterView.Licensed separately reports the Enterprise license.
 	Licensed    bool          `json:"licensed"`
@@ -425,8 +426,9 @@ type errorResponse = httpjson.Error
 
 // BundleFile is one file of a complete local model.
 type BundleFile struct {
-	Path string `json:"path"`
-	Size int64  `json:"size"`
+	Path   string `json:"path"`
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256,omitempty"`
 }
 
 // ModelBundle describes a complete local model so a peer can copy it: the

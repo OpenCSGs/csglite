@@ -465,8 +465,14 @@ func (h *clusterHost) hardware() ([]cluster.GPUStatus, cluster.CPUStatus, cluste
 		cpu.Util = &util
 	}
 	disk := cluster.DiskStatus{Path: h.s.cfg.ModelDir}
-	if dt, df, err := diskUsage(h.s.cfg.ModelDir); err == nil {
-		disk.Total, disk.Free = dt, df
+	for _, candidate := range []string{h.s.cfg.ModelDir, h.s.cfg.StorageDir(), filepath.Dir(h.s.cfg.StorageDir())} {
+		if strings.TrimSpace(candidate) == "" {
+			continue
+		}
+		if dt, df, err := diskUsage(candidate); err == nil && dt > 0 {
+			disk.Total, disk.Free = dt, df
+			break
+		}
 	}
 	if h.s.pullJobs != nil && len(h.s.pullJobs.activeModelNames()) > 0 {
 		disk.IOBusy = true

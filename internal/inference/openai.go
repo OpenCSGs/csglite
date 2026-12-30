@@ -56,6 +56,34 @@ func NewOpenAIEngineWithHTTPClient(baseURL, modelName, token string, client *htt
 	}
 }
 
+// NewLocalOpenAIEngine creates an Engine targeting a local loopback
+// OpenAI-compatible server (such as a managed vLLM or SGLang container on
+// 127.0.0.1). Unlike NewOpenAIEngine it does not inject disableThinking,
+// unlike NewOpenAICompatibleEngine it keeps standard /v1/* paths and lets
+// CSGLite translate Anthropic /v1/messages, and it uses Proxy: nil so host
+// HTTP_PROXY settings never hijack loopback requests.
+func NewLocalOpenAIEngine(baseURL, modelName, token string) Engine {
+	baseURL = strings.TrimRight(baseURL, "/")
+	client := &http.Client{
+		Timeout: 0,
+		Transport: &http.Transport{
+			Proxy: nil,
+		},
+	}
+	return &openAIEngine{
+		baseURL:                baseURL,
+		chatCompletionsURL:     openAIChatCompletionsURL(baseURL),
+		anthropicMessagesURL:   openAIAnthropicMessagesURL(baseURL),
+		embeddingsURL:          openAIEmbeddingsURL(baseURL),
+		modelName:              modelName,
+		token:                  strings.TrimSpace(token),
+		disableThinking:        false,
+		preferAnthropic:        false,
+		extendedSamplingParams: true,
+		client:                 client,
+	}
+}
+
 func NewOpenAICompatibleEngine(baseURL, modelName, token string) Engine {
 	return NewOpenAICompatibleEngineWithHeaders(baseURL, modelName, token, nil)
 }

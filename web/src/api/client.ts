@@ -3437,6 +3437,7 @@ export interface ClusterNodeStatus {
   model_management?: boolean;
   managed_by?: string;
   deployment_capable?: boolean;
+  distributed_deployment_capable?: boolean;
   deployment_configurable?: boolean;
   engines?: ClusterEngineStatus[];
   resource_limits?: InferenceResourceLimits;
@@ -3759,6 +3760,234 @@ export function getClusterCapabilities(): Promise<ClusterCapabilitiesView> {
 
 export function refreshClusterCapabilities(): Promise<ClusterCapabilitiesView> {
   return fetchJSONWithApiError<ClusterCapabilitiesView>("/api/cluster/capabilities/refresh", { method: "POST" });
+}
+
+export interface DistributedNodeRole {
+  node_uuid: string;
+  rank: number;
+  interconnect_ip?: string;
+  interconnect_ifaces?: string[];
+}
+
+export interface DistributedRegistryAuth {
+  username?: string;
+  password?: string;
+  token?: string;
+}
+
+export interface DistributedImageSpec {
+  ref: string;
+  source_type?: "registry" | "http_archive" | "peer" | "local";
+  archive_url?: string;
+  source_node_uuid?: string;
+  pull_policy?: "if_not_present" | "always" | "never";
+}
+
+export interface DistributedModelSpec {
+  source_type: "registry" | "custom_url" | "peer" | "local_path";
+  repository?: string;
+  artifact_source?: string;
+  revision?: string;
+  custom_base_url?: string;
+  archive_url?: string;
+  source_node_uuid?: string;
+  local_path?: string;
+}
+
+export interface DistributedDeploymentSpec {
+  name: string;
+  engine: "vllm" | "sglang";
+  vllm_mode?: "auto" | "ray" | "headless";
+  kind?: "chat" | "embedding";
+  nodes: DistributedNodeRole[];
+  tensor_parallel_size?: number;
+  pipeline_parallel_size?: number;
+  gpu_memory_utilization?: number;
+  serve_port?: number;
+  dist_port?: number;
+  ready_timeout_seconds?: number;
+  auto_recover?: boolean;
+  privileged?: boolean;
+  extra_env?: Record<string, string>;
+  extra_args?: string[];
+  served_model_name?: string;
+  image: DistributedImageSpec;
+  model: DistributedModelSpec;
+}
+
+export interface DistributedCreateRequest extends DistributedDeploymentSpec {
+  desired?: "running" | "stopped";
+  registry_auth?: DistributedRegistryAuth;
+  model_auth_token?: string;
+}
+
+export interface DistributedNodeStatus {
+  node_uuid: string;
+  node_name?: string;
+  role: "head" | "worker" | string;
+  rank: number;
+  phase: string;
+  detail?: string;
+  error?: string;
+  image_progress?: string;
+  completed_bytes?: number;
+  total_bytes?: number;
+  speed_bytes_per_sec?: number;
+  container_id?: string;
+  interconnect_ip?: string;
+  boot_id?: string;
+  updated_at?: string;
+}
+
+export interface DistributedDeploymentStatus {
+  phase: string;
+  error?: string;
+  detail?: string;
+  interconnect_kind?: string;
+  selected_rail_subnet?: string;
+  head_interconnect_ip?: string;
+  head_serve_port?: number;
+  dist_port?: number;
+  nodes?: Record<string, DistributedNodeStatus>;
+  auto_recovered_at?: string;
+  auto_recover_count?: number;
+  updated_at?: string;
+}
+
+export interface DistributedDeployment {
+  id: string;
+  name: string;
+  controller_uuid: string;
+  generation: number;
+  desired: string;
+  spec: DistributedDeploymentSpec;
+  created_at: string;
+  updated_at: string;
+  status: DistributedDeploymentStatus;
+}
+
+export interface DistributedDeploymentsListResponse {
+  deployments: DistributedDeployment[];
+  assignments?: unknown[];
+}
+
+export interface DistributedPreflightCheck {
+  name: string;
+  status: "pass" | "warn" | "fail";
+  message: string;
+}
+
+export interface DistributedPreflightNodeResult {
+  node_uuid: string;
+  node_name?: string;
+  rank: number;
+  role: string;
+  ok: boolean;
+  arch?: string;
+  gpu_count?: number;
+  free_memory?: number;
+  free_disk?: number;
+  image_present?: boolean;
+  image_arch?: string;
+  has_ray?: boolean;
+  dir_fingerprint?: string;
+  dir_file_count?: number;
+  checks: DistributedPreflightCheck[];
+}
+
+export interface DistributedPreflightResponse {
+  ok: boolean;
+  interconnect_kind?: string;
+  selected_rail_subnet?: string;
+  head_interconnect_ip?: string;
+  serve_port?: number;
+  dist_port?: number;
+  checks?: DistributedPreflightCheck[];
+  nodes: DistributedPreflightNodeResult[];
+}
+
+export interface DistributedNodeLog {
+  node_uuid: string;
+  node_name?: string;
+  role: string;
+  rank: number;
+  lines: string[];
+  truncated?: boolean;
+  error?: string;
+}
+
+export interface DistributedLogsResponse {
+  deployment_id: string;
+  nodes: DistributedNodeLog[];
+}
+
+export interface DistributedPublishRequest {
+  service_model: string;
+  pool_name?: string;
+  weight?: number;
+  priority?: number;
+}
+
+export interface DistributedPublishResponse {
+  pool_id: string;
+  pool_name: string;
+  service_model: string;
+  policy: string;
+  member_count: number;
+  merged: boolean;
+  already_added?: boolean;
+}
+
+export function listDistributedDeployments(includeDeleted = false): Promise<DistributedDeploymentsListResponse> {
+  const qs = includeDeleted ? "?include_deleted=true" : "";
+  return fetchJSONWithApiError<DistributedDeploymentsListResponse>(`/api/cluster/distributed-deployments${qs}`, { cache: "no-store" });
+}
+
+export function preflightDistributedDeployment(spec: DistributedDeploymentSpec): Promise<DistributedPreflightResponse> {
+  return fetchJSONWithApiError<DistributedPreflightResponse>("/api/cluster/distributed-deployments/preflight", {
+    method: "POST",
+    body: JSON.stringify(spec),
+  });
+}
+
+export function createDistributedDeployment(req: DistributedCreateRequest): Promise<DistributedDeployment> {
+  return fetchJSONWithApiError<DistributedDeployment>("/api/cluster/distributed-deployments", {
+    method: "POST",
+    body: JSON.stringify(req),
+  });
+}
+
+export function startDistributedDeployment(id: string, body?: { registry_auth?: DistributedRegistryAuth; model_auth_token?: string }): Promise<DistributedDeployment> {
+  return fetchJSONWithApiError<DistributedDeployment>(`/api/cluster/distributed-deployments/${encodeURIComponent(id)}/start`, {
+    method: "POST",
+    body: body ? JSON.stringify(body) : "{}",
+  });
+}
+
+export function stopDistributedDeployment(id: string): Promise<DistributedDeployment> {
+  return fetchJSONWithApiError<DistributedDeployment>(`/api/cluster/distributed-deployments/${encodeURIComponent(id)}/stop`, {
+    method: "POST",
+  });
+}
+
+export function deleteDistributedDeployment(id: string): Promise<DistributedDeployment> {
+  return fetchJSONWithApiError<DistributedDeployment>(`/api/cluster/distributed-deployments/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
+export function getDistributedDeploymentLogs(id: string, tail = 200, node?: string): Promise<DistributedLogsResponse> {
+  const params = new URLSearchParams();
+  if (tail > 0) params.set("tail", String(tail));
+  if (node) params.set("node", node);
+  return fetchJSONWithApiError<DistributedLogsResponse>(`/api/cluster/distributed-deployments/${encodeURIComponent(id)}/logs?${params.toString()}`, { cache: "no-store" });
+}
+
+export function publishDistributedDeployment(id: string, req: DistributedPublishRequest): Promise<DistributedPublishResponse> {
+  return fetchJSONWithApiError<DistributedPublishResponse>(`/api/cluster/distributed-deployments/${encodeURIComponent(id)}/publish`, {
+    method: "POST",
+    body: JSON.stringify(req),
+  });
 }
 
 export function createCluster(name: string): Promise<ClusterCreateResponse> {

@@ -176,6 +176,15 @@ type Manager struct {
 	nodeProbe   *nodeProbeCache
 	rejectMu    sync.Mutex
 	rejectedBy  map[string]time.Time
+
+	distMu           sync.Mutex
+	distExec         ContainerExecutor
+	distRuns         map[string]*distributedWorkerRun
+	distOrchRuns     map[string]*controllerOrchestrationRun
+	distRecover      map[string]*autoRecoverState
+	distEphemeral    map[string]*ephemeralTransferServer
+	peerImageSaveSem chan struct{}
+	nodeTransferSem  chan struct{}
 }
 
 // New prepares a manager; Start opens the listener and begins discovery.
@@ -226,6 +235,12 @@ func New(opts Options) (*Manager, error) {
 		discoverer:          opts.Discoverer,
 		observedIPs:         map[string]time.Time{},
 		nodeProbe:           newNodeProbeCache(probeLocalCapabilities),
+		distRuns:            map[string]*distributedWorkerRun{},
+		distOrchRuns:        map[string]*controllerOrchestrationRun{},
+		distRecover:         map[string]*autoRecoverState{},
+		distEphemeral:       map[string]*ephemeralTransferServer{},
+		peerImageSaveSem:    make(chan struct{}, maxConcurrentPeerImageSaves),
+		nodeTransferSem:     make(chan struct{}, maxConcurrentNodeTransfers),
 	}
 	m.deployments, err = openDeploymentStore(opts.Dir)
 	if err != nil {
@@ -444,6 +459,9 @@ func (m *Manager) Stop() {
 	if cancel != nil {
 		cancel()
 	}
+	// Clean local worker containers on process shutdown (never sending stop to
+	// remote nodes so external controller restarts resume monitoring seamlessly).
+	_ = m.cleanupAllDistributedContainers(context.Background())
 	m.deploymentWG.Wait()
 	m.perf.flush()
 }

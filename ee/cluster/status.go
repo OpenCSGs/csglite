@@ -52,6 +52,7 @@ func (m *Manager) LocalStatus(ctx context.Context) Status {
 	st.ResourceLimits = ResourceLimits{CPUCores: limits.CPUCores, MemoryBytes: limits.MemoryBytes, Source: limits.Source}
 	_, st.ModelManagement = m.opts.Host.(ModelActionHost)
 	st.Models = append(st.Models, m.deploymentModels()...)
+	st.Models = append(st.Models, m.distributedDeploymentModels()...)
 	st.Net.Addrs = m.localAddrs()
 	// Merge this node's own perf samples so peers see them in status.
 	for i := range st.Models {
@@ -70,6 +71,13 @@ func (m *Manager) LocalStatus(ctx context.Context) Status {
 		st.GPUs = []GPUStatus{}
 	}
 	if m.distributedClusterEnabled() && m.nodeProbe != nil {
+		if _, hasDistHost := m.opts.Host.(DistributedDeploymentHost); hasDistHost {
+			st.DistributedDeploymentCapable = true
+		} else {
+			m.distMu.Lock()
+			st.DistributedDeploymentCapable = m.distExec != nil
+			m.distMu.Unlock()
+		}
 		var caps *NodeCapabilities
 		if m.Active() {
 			caps = m.nodeProbe.SnapshotOrWarm(m.context())

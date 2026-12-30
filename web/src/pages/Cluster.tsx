@@ -47,6 +47,7 @@ import { InfoTooltip } from "../components/InfoTooltip";
 import { ClusterWorkerHeader } from "../components/ClusterWorkerHeader";
 import { ClusterWorkerOverview } from "../components/ClusterWorkerOverview";
 import { ClusterCapabilitiesCard } from "../components/ClusterCapabilitiesCard";
+import { DistributedDeploymentsCard } from "../components/DistributedDeploymentsCard";
 import { ClusterDeploymentControls } from "../components/ClusterDeployments";
 import { nodeMemory, clusterAcceleratorMemory, formatMemory, formatMemoryPair } from "../clusterMemory";
 import { deploymentProgress } from "../deploymentModels";
@@ -56,7 +57,7 @@ import { t, locale } from "../i18n";
 import { formatSpeed } from "../utils/format";
 import { clusterReasonText, canManageNodeState, workerNodeState, clusterNodeRole, fmtGB, fmtGBPairShort, fmtGBShort, fmtSeconds, formatAdmissionCode, healthDotClass, healthKey, healthTone, isNoiseHostname, isValidAdmissionCode, nodeLimitLabel, normalizeAdmissionCode, percentOf, secondsUntil, stateKey } from "../cluster";
 
-type ClusterTab = "overview" | "discovered" | "models" | "settings";
+type ClusterTab = "overview" | "discovered" | "models" | "distributed" | "settings";
 
 const CLUSTER_DISABLED_ENV = "CSGHUB_LITE_CLUSTER_DISABLED";
 const JOIN_TOKEN_ENV = "CSGHUB_LITE_CLUSTER_JOIN_TOKEN";
@@ -1220,6 +1221,13 @@ function InCluster({ view }: { view: ClusterView }) {
             void loadModels();
           }}
         />
+        <TabButton
+          tab="distributed"
+          label={t("cluster.tabDistributed")}
+          onSelect={() => {
+            activeTab.value = "distributed";
+          }}
+        />
         <TabButton tab="settings" label={t("cluster.tabSettings")} onSelect={() => openSettingsTab(view.settings)} />
       </div>}
 
@@ -1231,6 +1239,7 @@ function InCluster({ view }: { view: ClusterView }) {
       )}
       {activeTab.value === "discovered" && (!view.mode || view.mode === "lan") && <DiscoveredSection />}
       {activeTab.value === "models" && view.mode !== "worker" && <ModelsSection view={view} />}
+      {activeTab.value === "distributed" && view.mode !== "worker" && <DistributedDeploymentsCard view={view} />}
       {activeTab.value === "settings" && <SettingsSection view={view} />}
 
       <InviteDialog />

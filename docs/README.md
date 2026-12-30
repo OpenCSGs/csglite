@@ -51,6 +51,7 @@ CSGLite 是一个轻量级的本地大语言模型运行工具，基于 [CSGHub]
 - [企业版 License 功能门控设计](guides/ee-license-design.md) — 同一仓库、单一二进制，用签名 License 区分 CE / EE 功能：功能注册表、License 格式、后端与前端门控、目录与许可证约定
 - [推理引擎可选安装与可插拔设计](guides/inference-engine-install-design.md) — 安装时可选 llama.cpp 或不装推理引擎，`csghub-lite engine` 子命令、`/api/engines`、安装清单，以及后续接入 vLLM / MLX 等引擎的约定与分期计划
 - [局域网算力集群设计（EE）](guides/lan-cluster-design.md) — 多台算力盒子安装时指定共享密钥即自动组网（也支持令牌 / 准入码配对）、mTLS 节点间转发，按模型、负载、磁盘与实测吞吐调度请求；会话亲和与故障切换；节点身份与 IP 分离，重启换 IP 自动恢复；以私有化 CSGHub 为内网模型源；CE 2 节点、EE 配额；NVIDIA PAIR 等方案调研与分期计划
+- [通用 Docker 容器化推理与多机分布式集群设计及使用说明（EE）](guides/distributed-container-cluster-design.md) — 无 K8s、无需 SSH 互信的 1/2/4/8 节点通用 Docker 推理编排（`vLLM` / `SGLang`），含 EE 门控、零落盘临时 API Key、按轨高速选网与互通预检、5 类镜像源与 4 类模型源高速分发、同起同停与 `boot_id` 自愈、AI Gateway 多组聚合，以及完整安装部署与 CLI/Web UI 快速使用说明
 - [公网算力集群使用指南](guides/public-cluster-requirements.md) — 网关与工作节点部署、出站隧道、共享模型和管理 Token 登录；隧道基础见 [实现说明](../ee/cluster/public/README.md)
 
 ### 方案与宣传材料归档
