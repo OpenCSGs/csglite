@@ -262,6 +262,10 @@ type DistributedRuntimePlan struct {
 	// EphemeralPeerTransfer carries optional one-time public-mode LAN transfer details.
 	EphemeralPeerURL         string `json:"ephemeral_peer_url,omitempty"`
 	EphemeralPeerFingerprint string `json:"ephemeral_peer_fingerprint,omitempty"`
+	// ResolvedModelBaseURL carries the controller-authoritative registry base
+	// URL for source_type == "registry" so workers honor the controller's
+	// configured endpoint in memory without mutating their local config.json.
+	ResolvedModelBaseURL string `json:"resolved_model_base_url,omitempty"`
 }
 
 // DistributedAssignment is the worker's durable execution receipt for one

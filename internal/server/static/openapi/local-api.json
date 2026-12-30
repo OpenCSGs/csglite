@@ -9531,7 +9531,7 @@
           "Cluster"
         ],
         "summary": "Run live multi-node preflight and high-speed interconnect reachability checks",
-        "description": "Enterprise-only endpoint gated by `feature.lite.distributed_cluster`. Validates node capabilities, Docker/GPU readiness, CPU architecture parity, TP/PP GPU counts, port availability, per-rail MTU parity, direct TCP reachability from Workers to Head, Ray presence (for vLLM Ray mode), and local_path whitelist/fingerprint parity.",
+        "description": "Enterprise-only endpoint gated by `feature.lite.distributed_cluster`. Validates node capabilities, Docker/GPU readiness, live per-node free GPU/UMA VRAM headroom (`vram_headroom`), CPU architecture parity, TP/PP GPU counts, port availability, per-rail MTU parity, direct TCP reachability from Workers to Head, Ray presence (for vLLM Ray mode), and local_path whitelist/fingerprint parity.",
         "operationId": "preflightClusterDistributedDeployment",
         "requestBody": {
           "required": true,

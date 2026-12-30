@@ -3957,6 +3957,13 @@ export function createDistributedDeployment(req: DistributedCreateRequest): Prom
   });
 }
 
+export function updateDistributedDeployment(id: string, spec: DistributedDeploymentSpec): Promise<DistributedDeployment> {
+  return fetchJSONWithApiError<DistributedDeployment>(`/api/cluster/distributed-deployments/${encodeURIComponent(id)}`, {
+    method: "PUT",
+    body: JSON.stringify(spec),
+  });
+}
+
 export function startDistributedDeployment(id: string, body?: { registry_auth?: DistributedRegistryAuth; model_auth_token?: string }): Promise<DistributedDeployment> {
   return fetchJSONWithApiError<DistributedDeployment>(`/api/cluster/distributed-deployments/${encodeURIComponent(id)}/start`, {
     method: "POST",

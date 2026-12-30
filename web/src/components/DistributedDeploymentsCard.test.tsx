@@ -174,8 +174,69 @@ describe("DistributedDeploymentsCard", () => {
     await flush();
 
     expect(root.textContent).toContain("ds4-cluster");
-    const newBtn = Array.from(root.querySelectorAll("button")).find(b => b.textContent?.includes("New Distributed Deployment"));
+    const newBtn = Array.from(root.querySelectorAll("button")).find(b => b.textContent?.includes("New Container Deployment"));
     expect(newBtn).toBeTruthy();
     expect(newBtn!.disabled).toBe(false);
+    // Ready deployment must not show Edit button.
+    const editBtns = Array.from(root.querySelectorAll("button")).filter(b => b.textContent?.trim() === "Edit");
+    expect(editBtns.length).toBe(0);
+  });
+
+  it("shows Edit button on stopped and failed deployments and opens wizard in edit mode", async () => {
+    mockList.mockResolvedValue({
+      deployments: [
+        {
+          id: "dep-stopped",
+          name: "stopped-one",
+          controller_uuid: "n1",
+          generation: 1,
+          desired: "stopped",
+          created_at: "2026-12-30T00:00:00Z",
+          updated_at: "2026-12-30T01:00:00Z",
+          spec: {
+            name: "stopped-one",
+            engine: "vllm",
+            nodes: [{ node_uuid: "n1", rank: 0 }],
+            tensor_parallel_size: 1,
+            image: { ref: "nvcr.io/nvidia/vllm:26.01-py3" },
+            model: { source_type: "registry", repository: "Qwen/Qwen3-0.6B" },
+          },
+          status: { phase: "stopped", updated_at: "2026-12-30T01:00:00Z" },
+        },
+        {
+          id: "dep-failed",
+          name: "failed-one",
+          controller_uuid: "n1",
+          generation: 1,
+          desired: "running",
+          created_at: "2026-12-30T00:00:00Z",
+          updated_at: "2026-12-30T02:00:00Z",
+          spec: {
+            name: "failed-one",
+            engine: "vllm",
+            nodes: [{ node_uuid: "n1", rank: 0 }],
+            tensor_parallel_size: 1,
+            image: { ref: "nvcr.io/nvidia/vllm:26.01-py3" },
+            model: { source_type: "registry", repository: "Qwen/Qwen3-0.6B" },
+          },
+          status: { phase: "failed", error: "vram low", updated_at: "2026-12-30T02:00:00Z" },
+        },
+      ],
+    });
+    mockCaps.mockResolvedValue({ summary: {}, nodes: [] });
+
+    await act(async () => {
+      render(<DistributedDeploymentsCard view={baseView(true)} />, root);
+    });
+    await flush();
+
+    const editBtns = Array.from(root.querySelectorAll("button")).filter(b => b.textContent?.trim() === "Edit");
+    expect(editBtns.length).toBe(2);
+
+    await act(async () => {
+      editBtns[0].click();
+    });
+    await flush();
+    expect(root.textContent).toContain("Edit Container Deployment");
   });
 });

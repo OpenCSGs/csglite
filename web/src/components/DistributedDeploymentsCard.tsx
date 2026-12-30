@@ -45,6 +45,7 @@ export function DistributedDeploymentsCard({ view }: { view: ClusterView }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [wizardOpen, setWizardOpen] = useState(false);
+  const [editingDeployment, setEditingDeployment] = useState<DistributedDeployment | null>(null);
   const [logsTarget, setLogsTarget] = useState<DistributedDeployment | null>(null);
   const [publishTarget, setPublishTarget] = useState<DistributedDeployment | null>(null);
   const [publishServiceModel, setPublishServiceModel] = useState("");
@@ -145,6 +146,22 @@ export function DistributedDeploymentsCard({ view }: { view: ClusterView }) {
     }
   }
 
+  const historicalImages = (() => {
+    const sorted = [...deployments].sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""));
+    const seen = new Set<string>();
+    const out: Array<{ engine: "vllm" | "sglang"; ref: string }> = [];
+    for (const d of sorted) {
+      const ref = d.spec?.image?.ref?.trim();
+      const eng = d.spec?.engine;
+      if (!ref || (eng !== "vllm" && eng !== "sglang")) continue;
+      const key = `${eng}|${ref}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ engine: eng, ref });
+    }
+    return out;
+  })();
+
   return (
     <div class="space-y-4">
       <div class="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm">
@@ -159,7 +176,10 @@ export function DistributedDeploymentsCard({ view }: { view: ClusterView }) {
           <button
             type="button"
             disabled={!licensed}
-            onClick={() => setWizardOpen(true)}
+            onClick={() => {
+              setEditingDeployment(null);
+              setWizardOpen(true);
+            }}
             class="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-medium text-white shadow-sm hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-gray-200 disabled:text-gray-500"
           >
             + {t("cluster.distNew")}
@@ -240,14 +260,27 @@ export function DistributedDeploymentsCard({ view }: { view: ClusterView }) {
                       </button>
                     )}
                     {(d.status.phase === "stopped" || d.status.phase === "failed") && licensed && (
-                      <button
-                        type="button"
-                        disabled={busyID === d.id}
-                        onClick={() => void handleStart(d)}
-                        class="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-100"
-                      >
-                        {t("cluster.distStart")}
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          disabled={busyID === d.id}
+                          onClick={() => {
+                            setWizardOpen(false);
+                            setEditingDeployment(d);
+                          }}
+                          class="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-100"
+                        >
+                          {t("cluster.distEdit")}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyID === d.id}
+                          onClick={() => void handleStart(d)}
+                          class="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-100"
+                        >
+                          {t("cluster.distStart")}
+                        </button>
+                      </>
                     )}
                     {d.status.phase !== "stopped" && d.status.phase !== "deleted" && (
                       <button
@@ -320,14 +353,27 @@ export function DistributedDeploymentsCard({ view }: { view: ClusterView }) {
         )}
       </div>
 
-      {wizardOpen && (
+      {(wizardOpen || editingDeployment) && (
         <DistributedDeployWizard
+          key={editingDeployment?.id ?? "new"}
           view={view}
-          onClose={() => setWizardOpen(false)}
+          initialDeployment={editingDeployment ?? undefined}
+          historicalImages={historicalImages}
+          onClose={() => {
+            setWizardOpen(false);
+            setEditingDeployment(null);
+          }}
           onCreated={() => {
             setWizardOpen(false);
+            setEditingDeployment(null);
             void loadDeployments();
           }}
+          onSaved={() => {
+            setWizardOpen(false);
+            setEditingDeployment(null);
+            void loadDeployments();
+          }}
+          onRefreshed={() => void loadDeployments()}
         />
       )}
 

@@ -21,6 +21,47 @@ var (
 	autoRecoverMaxAttempts = 3
 )
 
+const (
+	defaultOpenCSGServerURL    = "https://hub.opencsg.com"
+	defaultModelScopeEndpoint  = "https://modelscope.cn"
+	defaultHuggingFaceEndpoint = "https://huggingface.co"
+	chinaHuggingFaceEndpoint   = "https://hf-mirror.com"
+)
+
+// resolveControllerModelBaseURL returns the controller-authoritative registry
+// endpoint to push to workers for source_type == "registry". OpenCSG and
+// ModelScope always follow the controller's configured endpoint (falling back
+// to official defaults), while HuggingFace only overrides when the controller
+// explicitly configures a non-default custom mirror.
+func (m *Manager) resolveControllerModelBaseURL(ctx context.Context, artifactSource string) string {
+	var ms ModelSource
+	if m.opts.Host != nil {
+		ms = m.opts.Host.LocalStatus(ctx).ModelSource
+	}
+	switch strings.ToLower(strings.TrimSpace(artifactSource)) {
+	case "", "opencsg":
+		if u := strings.TrimRight(strings.TrimSpace(ms.ServerURL), "/"); u != "" {
+			return u
+		}
+		return defaultOpenCSGServerURL
+	case "modelscope":
+		if u := strings.TrimRight(strings.TrimSpace(ms.ModelScopeEndpoint), "/"); u != "" {
+			return u
+		}
+		return defaultModelScopeEndpoint
+	case "huggingface":
+		u := strings.TrimRight(strings.TrimSpace(ms.HFEndpoint), "/")
+		if u != "" &&
+			!strings.EqualFold(u, defaultHuggingFaceEndpoint) &&
+			!strings.EqualFold(u, chinaHuggingFaceEndpoint) {
+			return u
+		}
+		return ""
+	default:
+		return ""
+	}
+}
+
 func sha256New() hash.Hash { return sha256.New() }
 
 // controllerOrchestrationRun tracks an active async gang orchestration task
@@ -554,6 +595,11 @@ func (m *Manager) runDistributedOrchestration(ctx context.Context, id string, ge
 		st.DistPort = pre.DistPort
 	})
 
+	var resolvedModelBaseURL string
+	if d.Spec.Model.SourceType == "registry" {
+		resolvedModelBaseURL = m.resolveControllerModelBaseURL(ctx, d.Spec.Model.ArtifactSource)
+	}
+
 	plans := make(map[string]DistributedRuntimePlan, len(d.Spec.Nodes))
 	imageHolders := []string{}
 	for i, nr := range d.Spec.Nodes {
@@ -561,16 +607,17 @@ func (m *Manager) runDistributedOrchestration(ctx context.Context, id string, ge
 			imageHolders = append(imageHolders, nr.NodeUUID)
 		}
 		plans[nr.NodeUUID] = DistributedRuntimePlan{
-			InterconnectKind:   rail.InterconnectKind,
-			SelectedRailSubnet: rail.SelectedRailSubnet,
-			HeadInterconnectIP: rail.HeadInterconnectIP,
-			NodeInterconnectIP: rail.PerNodeIP[nr.NodeUUID],
-			PrimaryIface:       rail.PerNodePrimary[nr.NodeUUID],
-			SocketIfaces:       rail.PerNodeIfaces[nr.NodeUUID],
-			ActiveHCAs:         rail.PerNodeHCAs[nr.NodeUUID],
-			ServePort:          pre.ServePort,
-			DistPort:           pre.DistPort,
-			WorkerDummyPort:    pre.ServePort + 1 + i,
+			InterconnectKind:     rail.InterconnectKind,
+			SelectedRailSubnet:   rail.SelectedRailSubnet,
+			HeadInterconnectIP:   rail.HeadInterconnectIP,
+			NodeInterconnectIP:   rail.PerNodeIP[nr.NodeUUID],
+			PrimaryIface:         rail.PerNodePrimary[nr.NodeUUID],
+			SocketIfaces:         rail.PerNodeIfaces[nr.NodeUUID],
+			ActiveHCAs:           rail.PerNodeHCAs[nr.NodeUUID],
+			ServePort:            pre.ServePort,
+			DistPort:             pre.DistPort,
+			WorkerDummyPort:      pre.ServePort + 1 + i,
+			ResolvedModelBaseURL: resolvedModelBaseURL,
 		}
 	}
 
