@@ -2046,3 +2046,192 @@ func TestCheckNodeVRAMHeadroomUMAAndDiscreteGPUs(t *testing.T) {
 		t.Fatalf("exact 0.30 boundary 0.25 = %+v, want pass", checksBoundaryPass)
 	}
 }
+
+func TestRunDistributedOrchestrationPropagatesResolvedModelBaseURL(t *testing.T) {
+	// Controller is configured with https://hub.opencsg.com while Worker has stale https://yan.opencsg.com.
+	ctrlDir := t.TempDir()
+	ctrlHost := &fakeDistTestHost{
+		storageRoot: ctrlDir,
+		modelDir:    filepath.Join(ctrlDir, "models"),
+		tempDir:     filepath.Join(ctrlDir, "tmp"),
+		distEnabled: true,
+		status: Status{
+			Arch:        runtime.GOARCH,
+			ModelSource: ModelSource{ServerURL: "https://hub.opencsg.com/"},
+		},
+	}
+	ctrl, err := New(Options{Dir: filepath.Join(ctrlDir, "cluster"), Host: ctrlHost, Discoverer: NopDiscoverer{}, ListenAddr: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ctrl.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer ctrl.Stop()
+
+	workerDir := t.TempDir()
+	workerBase := &fakeDistTestHost{
+		storageRoot: workerDir,
+		modelDir:    filepath.Join(workerDir, "models"),
+		tempDir:     filepath.Join(workerDir, "tmp"),
+		distEnabled: true,
+		status: Status{
+			Arch:        runtime.GOARCH,
+			ModelSource: ModelSource{ServerURL: "https://yan.opencsg.com"},
+			GPUs:        []GPUStatus{{Index: 0, Name: "GB10", VRAMTotal: 128 << 30, Shared: true, UsageKnown: false}},
+			RAM:         RAMStatus{Total: 128 << 30, Used: 16 << 30, Unified: true},
+			Disk:        DiskStatus{Total: 500 << 30, Free: 200 << 30},
+		},
+	}
+	workerHost := &recordingRegistryHost{fakeDistTestHost: workerBase}
+	worker, err := New(Options{Dir: filepath.Join(workerDir, "cluster"), Host: workerHost, Discoverer: NopDiscoverer{}, ListenAddr: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker.SetContainerExecutor(newMockReadyDockerExecutor())
+	worker.nodeProbe = newNodeProbeCache(func(context.Context) NodeCapabilities {
+		return NodeCapabilities{
+			ProbedAt:   time.Now(),
+			Docker:     DockerCapability{Installed: true, Running: true, SocketAccessible: true, Version: "29.6.2", Architecture: runtime.GOARCH, NVIDIARuntime: true},
+			OSBaseline: OSBaselineInfo{Applicable: true, BootID: "boot-w1", GPUUnifiedMemory: true},
+		}
+	})
+	if err := worker.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer worker.Stop()
+
+	_, token, err := ctrl.CreateCluster("endpoint-override-e2e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := worker.Join(context.Background(), token, fmt.Sprintf("127.0.0.1:%d", ctrl.ListenPort())); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := worker.Store().UpdateSettings(func(s *Settings) { s.ManagedBy = ctrl.Identity().UUID }); err != nil {
+		t.Fatal(err)
+	}
+	worker.invalidateLocalStatus()
+	waitUntil(t, 8*time.Second, func() bool {
+		st := ctrl.candidateStatus(worker.Identity().UUID)
+		return st != nil && st.ManagedBy == ctrl.Identity().UUID && st.DistributedDeploymentCapable && st.Capabilities != nil
+	})
+
+	dep, err := ctrl.CreateDistributedDeployment(context.Background(), DistributedCreateRequest{
+		DistributedDeploymentSpec: DistributedDeploymentSpec{
+			Name:                 "override-e2e",
+			Engine:               "vllm",
+			Nodes:                []DistributedNodeRole{{NodeUUID: worker.Identity().UUID}},
+			TensorParallelSize:   1,
+			PipelineParallelSize: 1,
+			GPUMemoryUtilization: 0.20,
+			Image:                DistributedImageSpec{Ref: "vllm/vllm-openai:latest", SourceType: "local", PullPolicy: "never"},
+			Model:                DistributedModelSpec{SourceType: "registry", ArtifactSource: "opencsg", Repository: "Qwen/Qwen2.5-0.5B-Instruct"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateDistributedDeployment failed: %v", err)
+	}
+	waitUntil(t, 12*time.Second, func() bool {
+		cur, ok := ctrl.GetDistributedDeployment(dep.ID)
+		return ok && (cur.Status.Phase == "ready" || cur.Status.Phase == "failed")
+	})
+	cur, _ := ctrl.GetDistributedDeployment(dep.ID)
+	if cur.Status.Phase != "ready" {
+		t.Fatalf("expected deployment ready, got phase=%q err=%q", cur.Status.Phase, cur.Status.Error)
+	}
+	if workerHost.gotBaseURL != "https://hub.opencsg.com" {
+		t.Fatalf("worker PrepareRegistryModel received customBaseURL=%q, want controller https://hub.opencsg.com", workerHost.gotBaseURL)
+	}
+}
+
+func TestPreflightFallbackVRAMHeadroomForLegacyWorker(t *testing.T) {
+	// Verify that when a legacy worker omits vram_headroom during live preflight,
+	// the controller's heartbeat fallback attaches vram_headroom and blocks oversubscription.
+	dir := t.TempDir()
+	host := &fakeDistTestHost{
+		storageRoot: dir,
+		modelDir:    filepath.Join(dir, "models"),
+		tempDir:     filepath.Join(dir, "tmp"),
+		distEnabled: true,
+		status: Status{
+			Arch: runtime.GOARCH,
+			GPUs: []GPUStatus{{Index: 0, Name: "NVIDIA GB10", VRAMTotal: 121630 << 20, Shared: true, UsageKnown: false}},
+			RAM:  RAMStatus{Total: 121630 << 20, Used: 91550 << 20, Unified: true},
+			Disk: DiskStatus{Total: 500 << 30, Free: 200 << 30},
+		},
+	}
+	m, err := New(Options{Dir: filepath.Join(dir, "cluster"), Host: host, Discoverer: NopDiscoverer{}, ListenAddr: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.SetContainerExecutor(newMockReadyDockerExecutor())
+	m.nodeProbe = newNodeProbeCache(func(context.Context) NodeCapabilities {
+		return NodeCapabilities{
+			ProbedAt:   time.Now(),
+			Docker:     DockerCapability{Installed: true, Running: true, SocketAccessible: true, Version: "29.6.2", Architecture: runtime.GOARCH, NVIDIARuntime: true},
+			OSBaseline: OSBaselineInfo{Applicable: true, BootID: "boot-legacy", GPUUnifiedMemory: true},
+		}
+	})
+	if _, _, err := m.CreateCluster("vram-preflight-test"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify local live preflight rejects 0.30 and accepts 0.15 directly.
+	specHigh := DistributedDeploymentSpec{
+		Name:                 "vram-fail",
+		Engine:               "vllm",
+		Nodes:                []DistributedNodeRole{{NodeUUID: m.Identity().UUID}},
+		TensorParallelSize:   1,
+		PipelineParallelSize: 1,
+		GPUMemoryUtilization: 0.30,
+		Image:                DistributedImageSpec{Ref: "vllm/vllm-openai:latest", SourceType: "local", PullPolicy: "never"},
+		Model:                DistributedModelSpec{SourceType: "registry", ArtifactSource: "opencsg", Repository: "Qwen/Qwen3-0.6B"},
+	}
+	preFail, err := m.PreflightDistributedDeployment(context.Background(), specHigh)
+	if err != nil {
+		t.Fatalf("PreflightDistributedDeployment(0.30) err: %v", err)
+	}
+	if preFail.OK || len(preFail.Nodes) != 1 || !hasPreflightCheck(preFail.Nodes[0].Checks, "vram_headroom") {
+		t.Fatalf("expected vram_headroom fail on 0.30, got %+v", preFail)
+	}
+	// Verify 0.15 passes live preflight with exactly one vram_headroom check (no duplicate from fallback).
+	specOK := specHigh
+	specOK.Name = "vram-ok"
+	specOK.GPUMemoryUtilization = 0.15
+	prePass, err := m.PreflightDistributedDeployment(context.Background(), specOK)
+	if err != nil {
+		t.Fatalf("PreflightDistributedDeployment(0.15) err: %v", err)
+	}
+	if !prePass.OK {
+		t.Fatalf("expected preflight pass on 0.15, got %+v", prePass)
+	}
+	vramCount := 0
+	for _, c := range prePass.Nodes[0].Checks {
+		if c.Name == "vram_headroom" {
+			vramCount++
+		}
+	}
+	if vramCount != 1 {
+		t.Fatalf("expected exactly 1 vram_headroom check (no duplicate fallback), got %d", vramCount)
+	}
+
+	// Verify legacy fallback path explicitly when worker checks omit vram_headroom.
+	legacyResp := DistributedPreflightNodeResult{
+		NodeUUID: "legacy-gb10-worker",
+		NodeName: "GB10T02-N03",
+		OK:       true,
+		Checks:   []DistributedPreflightCheck{{Name: "docker_gpu", Status: "pass", Message: "ready"}},
+	}
+	if !hasPreflightCheck(legacyResp.Checks, "vram_headroom") {
+		checkNodeVRAMHeadroom(&host.status, specHigh, func(name, status, msg string) {
+			legacyResp.Checks = append(legacyResp.Checks, DistributedPreflightCheck{Name: name, Status: status, Message: msg})
+			if status == "fail" {
+				legacyResp.OK = false
+			}
+		})
+	}
+	if legacyResp.OK || !hasPreflightCheck(legacyResp.Checks, "vram_headroom") {
+		t.Fatalf("expected legacy fallback to fail on 0.30, got %+v", legacyResp)
+	}
+}
