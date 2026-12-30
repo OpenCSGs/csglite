@@ -9525,6 +9525,352 @@
         }
       }
     },
+    "/api/cluster/distributed-deployments/preflight": {
+      "post": {
+        "tags": [
+          "Cluster"
+        ],
+        "summary": "Run live multi-node preflight and high-speed interconnect reachability checks",
+        "description": "Enterprise-only endpoint gated by `feature.lite.distributed_cluster`. Validates node capabilities, Docker/GPU readiness, CPU architecture parity, TP/PP GPU counts, port availability, per-rail MTU parity, direct TCP reachability from Workers to Head, Ray presence (for vLLM Ray mode), and local_path whitelist/fingerprint parity.",
+        "operationId": "preflightClusterDistributedDeployment",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Structured per-group and per-node preflight report."
+          },
+          "400": {
+            "description": "Invalid deployment specification."
+          },
+          "403": {
+            "description": "Enterprise license required or `quota.lite.max_cluster_nodes` exceeded (`code: feature_not_licensed`)."
+          },
+          "409": {
+            "description": "Node is not in a cluster."
+          }
+        }
+      }
+    },
+    "/api/cluster/distributed-deployments": {
+      "get": {
+        "tags": [
+          "Cluster"
+        ],
+        "summary": "List distributed container deployments and local assignments",
+        "description": "Ungated read endpoint so operators can inspect distributed container deployments even when an Enterprise license has expired.",
+        "operationId": "listClusterDistributedDeployments",
+        "parameters": [
+          {
+            "name": "include_deleted",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "Include deleted deployment tombstones."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "List of owned distributed deployments and local node assignments."
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Cluster"
+        ],
+        "summary": "Create and launch a 1/2/4/8-node distributed container deployment",
+        "description": "Enterprise-only endpoint gated by `feature.lite.distributed_cluster`. Persists the deployment in `deployments.json` without any transient credentials and asynchronously orchestrates preflight, multi-source image preparation, multi-source model supply, and ordered gang startup.",
+        "operationId": "createClusterDistributedDeployment",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created distributed deployment record."
+          },
+          "400": {
+            "description": "Invalid deployment specification or duplicate name."
+          },
+          "403": {
+            "description": "Enterprise license required or `quota.lite.max_cluster_nodes` exceeded."
+          },
+          "409": {
+            "description": "Node is not in a cluster."
+          }
+        }
+      }
+    },
+    "/api/cluster/distributed-deployments/{id}": {
+      "get": {
+        "tags": [
+          "Cluster"
+        ],
+        "summary": "Get one distributed container deployment by ID",
+        "description": "Ungated read endpoint.",
+        "operationId": "getClusterDistributedDeployment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Distributed deployment record."
+          },
+          "404": {
+            "description": "Deployment not found."
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Cluster"
+        ],
+        "summary": "Update configuration of a stopped or failed distributed deployment",
+        "description": "Enterprise-only endpoint gated by `feature.lite.distributed_cluster`. Returns 409 if the deployment is currently running or starting.",
+        "operationId": "updateClusterDistributedDeployment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated distributed deployment record."
+          },
+          "403": {
+            "description": "Enterprise license required."
+          },
+          "404": {
+            "description": "Deployment not found."
+          },
+          "409": {
+            "description": "Stop the deployment before updating its configuration."
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Cluster"
+        ],
+        "summary": "Stop and delete a distributed container deployment and its caches",
+        "description": "Ungated cleanup endpoint so operators can always tear down managed containers even if an Enterprise license has expired.",
+        "operationId": "deleteClusterDistributedDeployment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Deletion initiated across all participating nodes."
+          },
+          "404": {
+            "description": "Deployment not found."
+          }
+        }
+      }
+    },
+    "/api/cluster/distributed-deployments/{id}/start": {
+      "post": {
+        "tags": [
+          "Cluster"
+        ],
+        "summary": "Start a stopped or failed distributed container deployment",
+        "description": "Enterprise-only endpoint gated by `feature.lite.distributed_cluster`. Optionally accepts transient private-source credentials in memory.",
+        "operationId": "startClusterDistributedDeployment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Gang startup initiated."
+          },
+          "403": {
+            "description": "Enterprise license required or node quota exceeded."
+          },
+          "404": {
+            "description": "Deployment not found."
+          }
+        }
+      }
+    },
+    "/api/cluster/distributed-deployments/{id}/stop": {
+      "post": {
+        "tags": [
+          "Cluster"
+        ],
+        "summary": "Gracefully stop all containers in a distributed deployment",
+        "description": "Ungated endpoint so operators can safely stop managed containers even if an Enterprise license has expired.",
+        "operationId": "stopClusterDistributedDeployment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Gang stop initiated across all participating nodes."
+          },
+          "404": {
+            "description": "Deployment not found."
+          }
+        }
+      }
+    },
+    "/api/cluster/distributed-deployments/{id}/logs": {
+      "get": {
+        "tags": [
+          "Cluster"
+        ],
+        "summary": "Fetch aggregated redacted container logs across participating nodes",
+        "description": "Ungated read endpoint. Queries all participating nodes (or one filtered node) concurrently with a 5s per-node timeout.",
+        "operationId": "getClusterDistributedDeploymentLogs",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "node",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Optional node UUID filter."
+          },
+          {
+            "name": "tail",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2000
+            },
+            "description": "Number of recent log lines per node (default 200)."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Aggregated per-node redacted logs."
+          },
+          "404": {
+            "description": "Deployment not found."
+          }
+        }
+      }
+    },
+    "/api/cluster/distributed-deployments/{id}/publish": {
+      "post": {
+        "tags": [
+          "Cluster"
+        ],
+        "summary": "Publish or merge a distributed deployment into an AI Gateway Provider Pool",
+        "description": "Enterprise-only endpoint gated by `feature.lite.distributed_cluster`. Creates a new Provider Pool or appends `node:<head_uuid>` + `deployment/<id>` to an existing pool with the same `service_model` for automatic multi-group load balancing.",
+        "operationId": "publishClusterDistributedDeployment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Published or merged Provider Pool summary."
+          },
+          "403": {
+            "description": "Enterprise license required."
+          },
+          "404": {
+            "description": "Deployment not found."
+          },
+          "409": {
+            "description": "Deployment deleted or category incompatible with existing pool."
+          }
+        }
+      }
+    },
     "/cluster/v1/join": {
       "post": {
         "tags": [

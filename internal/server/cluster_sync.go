@@ -48,11 +48,16 @@ func (h *clusterHost) ModelBundle(modelID string) (*cluster.ModelBundle, error) 
 	// the directory (a GGUF converted from safetensors, for instance) is a
 	// derived extra the receiver may regenerate itself.
 	listed := map[string]bool{}
+	shaByPath := map[string]string{}
 	for _, f := range lm.Files {
 		listed[filepath.ToSlash(strings.TrimPrefix(f, "./"))] = true
 	}
 	for _, f := range lm.FileEntries {
-		listed[filepath.ToSlash(strings.TrimPrefix(f.Path, "./"))] = true
+		norm := filepath.ToSlash(strings.TrimPrefix(f.Path, "./"))
+		listed[norm] = true
+		if f.SHA256 != "" {
+			shaByPath[norm] = f.SHA256
+		}
 	}
 	bundle := &cluster.ModelBundle{Dir: dir, Manifest: manifest}
 	err = filepath.Walk(dir, func(p string, info os.FileInfo, walkErr error) error {
@@ -70,7 +75,7 @@ func (h *clusterHost) ModelBundle(modelID string) (*cluster.ModelBundle, error) 
 		if rel == "manifest.json" || strings.HasSuffix(rel, ".part") || strings.HasSuffix(rel, ".tmp") || strings.HasPrefix(filepath.Base(rel), ".") {
 			return nil
 		}
-		entry := cluster.BundleFile{Path: rel, Size: info.Size()}
+		entry := cluster.BundleFile{Path: rel, Size: info.Size(), SHA256: shaByPath[rel]}
 		if len(listed) == 0 || listed[rel] {
 			bundle.Files = append(bundle.Files, entry)
 		} else {

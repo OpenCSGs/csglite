@@ -113,9 +113,11 @@ type DeploymentCleaner interface {
 }
 
 type deploymentFile struct {
-	Version     int                   `json:"version"`
-	Owned       map[string]Deployment `json:"owned"`
-	Assignments map[string]Deployment `json:"assignments"`
+	Version                int                              `json:"version"`
+	Owned                  map[string]Deployment            `json:"owned"`
+	Assignments            map[string]Deployment            `json:"assignments"`
+	DistributedOwned       map[string]DistributedDeployment `json:"distributed_owned,omitempty"`
+	DistributedAssignments map[string]DistributedAssignment `json:"distributed_assignments,omitempty"`
 }
 
 // Owned contains this controller's desired deployments. Assignments are the
@@ -146,6 +148,12 @@ func openDeploymentStore(dir string) (*deploymentStore, error) {
 	}
 	if s.data.Assignments == nil {
 		s.data.Assignments = map[string]Deployment{}
+	}
+	if s.data.DistributedOwned == nil {
+		s.data.DistributedOwned = map[string]DistributedDeployment{}
+	}
+	if s.data.DistributedAssignments == nil {
+		s.data.DistributedAssignments = map[string]DistributedAssignment{}
 	}
 	// Runtime processes do not survive a Lite restart. Preserve failed/stopped
 	// receipts; reconcile previously running assignments on this same node.
@@ -218,6 +226,172 @@ func (s *deploymentStore) update(owned bool, id string, edit func(*Deployment, b
 			m[id] = old
 		} else {
 			delete(m, id)
+		}
+	}
+	return err
+}
+
+func cloneDistributedSpec(spec DistributedDeploymentSpec) DistributedDeploymentSpec {
+	cp := spec
+	if spec.Nodes != nil {
+		cp.Nodes = make([]DistributedNodeRole, len(spec.Nodes))
+		for i, n := range spec.Nodes {
+			cp.Nodes[i] = n
+			if n.InterconnectIfaces != nil {
+				cp.Nodes[i].InterconnectIfaces = append([]string(nil), n.InterconnectIfaces...)
+			}
+		}
+	}
+	if spec.AutoRecover != nil {
+		v := *spec.AutoRecover
+		cp.AutoRecover = &v
+	}
+	if spec.ExtraEnv != nil {
+		cp.ExtraEnv = make(map[string]string, len(spec.ExtraEnv))
+		for k, v := range spec.ExtraEnv {
+			cp.ExtraEnv[k] = v
+		}
+	}
+	if spec.ExtraArgs != nil {
+		cp.ExtraArgs = append([]string(nil), spec.ExtraArgs...)
+	}
+	cp.Image.RegistryAuth = nil
+	cp.Model.AuthToken = ""
+	return cp
+}
+
+func cloneDistributedDeployment(d DistributedDeployment) DistributedDeployment {
+	cp := d
+	cp.Spec = cloneDistributedSpec(d.Spec)
+	if d.Status.Nodes != nil {
+		cp.Status.Nodes = make(map[string]DistributedNodeStatus, len(d.Status.Nodes))
+		for k, v := range d.Status.Nodes {
+			cp.Status.Nodes[k] = v
+		}
+	}
+	if d.Status.AutoRecoveredAt != nil {
+		ts := *d.Status.AutoRecoveredAt
+		cp.Status.AutoRecoveredAt = &ts
+	}
+	return cp
+}
+
+func cloneDistributedAssignment(a DistributedAssignment) DistributedAssignment {
+	cp := a
+	cp.Spec = cloneDistributedSpec(a.Spec)
+	if a.Plan.SocketIfaces != nil {
+		cp.Plan.SocketIfaces = append([]string(nil), a.Plan.SocketIfaces...)
+	}
+	if a.Plan.ActiveHCAs != nil {
+		cp.Plan.ActiveHCAs = append([]string(nil), a.Plan.ActiveHCAs...)
+	}
+	if a.Plan.ImagePeerNodeUUIDs != nil {
+		cp.Plan.ImagePeerNodeUUIDs = append([]string(nil), a.Plan.ImagePeerNodeUUIDs...)
+	}
+	if a.Plan.ModelPeerNodeUUIDs != nil {
+		cp.Plan.ModelPeerNodeUUIDs = append([]string(nil), a.Plan.ModelPeerNodeUUIDs...)
+	}
+	return cp
+}
+
+func (s *deploymentStore) listDistributed(owned bool) []DistributedDeployment {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]DistributedDeployment, 0, len(s.data.DistributedOwned))
+	for _, d := range s.data.DistributedOwned {
+		out = append(out, cloneDistributedDeployment(d))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	return out
+}
+
+func (s *deploymentStore) getDistributed(id string) (DistributedDeployment, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, ok := s.data.DistributedOwned[id]
+	if !ok {
+		return DistributedDeployment{}, false
+	}
+	return cloneDistributedDeployment(d), true
+}
+
+func (s *deploymentStore) updateDistributed(id string, edit func(*DistributedDeployment, bool) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.data.DistributedOwned == nil {
+		s.data.DistributedOwned = map[string]DistributedDeployment{}
+	}
+	old, exists := s.data.DistributedOwned[id]
+	next := cloneDistributedDeployment(old)
+	if err := edit(&next, exists); err != nil {
+		return err
+	}
+	live := 0
+	for _, rec := range s.data.DistributedOwned {
+		if rec.Status.Phase != "deleted" {
+			live++
+		}
+	}
+	if !exists && live >= maxDistributedDeployments {
+		return fmt.Errorf("distributed deployment limit reached (%d)", maxDistributedDeployments)
+	}
+	s.data.DistributedOwned[id] = cloneDistributedDeployment(next)
+	b, err := json.MarshalIndent(s.data, "", "  ")
+	if err == nil {
+		err = safefile.Write(s.path, b, 0600)
+	}
+	if err != nil {
+		if exists {
+			s.data.DistributedOwned[id] = old
+		} else {
+			delete(s.data.DistributedOwned, id)
+		}
+	}
+	return err
+}
+
+func (s *deploymentStore) listDistributedAssignments() []DistributedAssignment {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]DistributedAssignment, 0, len(s.data.DistributedAssignments))
+	for _, a := range s.data.DistributedAssignments {
+		out = append(out, cloneDistributedAssignment(a))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+func (s *deploymentStore) getDistributedAssignment(id string) (DistributedAssignment, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a, ok := s.data.DistributedAssignments[id]
+	if !ok {
+		return DistributedAssignment{}, false
+	}
+	return cloneDistributedAssignment(a), true
+}
+
+func (s *deploymentStore) updateDistributedAssignment(id string, edit func(*DistributedAssignment, bool) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.data.DistributedAssignments == nil {
+		s.data.DistributedAssignments = map[string]DistributedAssignment{}
+	}
+	old, exists := s.data.DistributedAssignments[id]
+	next := cloneDistributedAssignment(old)
+	if err := edit(&next, exists); err != nil {
+		return err
+	}
+	s.data.DistributedAssignments[id] = cloneDistributedAssignment(next)
+	b, err := json.MarshalIndent(s.data, "", "  ")
+	if err == nil {
+		err = safefile.Write(s.path, b, 0600)
+	}
+	if err != nil {
+		if exists {
+			s.data.DistributedAssignments[id] = old
+		} else {
+			delete(s.data.DistributedAssignments, id)
 		}
 	}
 	return err
@@ -464,9 +638,14 @@ type deploymentRun struct {
 // Called with m.mu held when the manager lifetime is first established.
 func (m *Manager) startDeploymentLoopsLocked() {
 	ctx := m.ctx
-	m.deploymentWG.Add(2)
+	m.deploymentWG.Add(3)
 	go func() { defer m.deploymentWG.Done(); m.deploymentWorkerLoop(ctx) }()
 	go func() { defer m.deploymentWG.Done(); m.deploymentControllerLoop(ctx) }()
+	go func() {
+		defer m.deploymentWG.Done()
+		m.reconcileLocalDistributedContainersOnStart(ctx)
+		m.distributedControllerLoop(ctx)
+	}()
 }
 
 // Revoking membership must release managed runtimes even if an inference
@@ -483,9 +662,10 @@ func (m *Manager) stopDeployment(host DeploymentHost, d Deployment) error {
 // Membership is already revoked before waiting. The lifetime reconciliation
 // loop continues cleanup even if the caller disconnects or this wait times out.
 func (m *Manager) waitDeploymentUnload(ctx context.Context) error {
+	distErr := m.cleanupAllDistributedContainers(ctx)
 	host, ok := m.opts.Host.(DeploymentHost)
 	if !ok {
-		return nil
+		return distErr
 	}
 	assignments := m.deployments.list(false)
 	m.deploymentMu.Lock()
@@ -510,11 +690,11 @@ func (m *Manager) waitDeploymentUnload(ctx context.Context) error {
 			}
 		}
 		if unloaded {
-			return nil
+			return distErr
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("left cluster; managed model cleanup is still in progress: %w", ctx.Err())
+			return errors.Join(distErr, fmt.Errorf("left cluster; managed model cleanup is still in progress: %w", ctx.Err()))
 		case <-tick.C:
 		}
 	}
@@ -718,8 +898,11 @@ func (m *Manager) DeploymentReady(model string) bool {
 	if m.deployments == nil || !strings.HasPrefix(model, DeploymentModelPrefix) {
 		return false
 	}
-	d, ok := m.deployments.get(false, strings.TrimPrefix(model, DeploymentModelPrefix))
-	return ok && d.Desired == "running" && d.Status.Phase == "ready" && m.deploymentAllowed(d) && m.deploymentRuntimeError(d) == nil
+	id := strings.TrimPrefix(model, DeploymentModelPrefix)
+	if d, ok := m.deployments.get(false, id); ok {
+		return d.Desired == "running" && d.Status.Phase == "ready" && m.deploymentAllowed(d) && m.deploymentRuntimeError(d) == nil
+	}
+	return m.distributedDeploymentReady(id)
 }
 
 func (m *Manager) createDeployment(spec DeploymentSpec) (Deployment, error) {

@@ -36,9 +36,13 @@ type WorkerOptions struct {
 	Handler http.Handler
 	// DeploymentHandler accepts only a typed assignment on the private tunnel.
 	// The host must independently check explicit worker management consent.
-	DeploymentHandler  http.Handler
-	ModelActionHandler http.Handler
-	NodeStateHandler   http.Handler
+	DeploymentHandler           http.Handler
+	ModelActionHandler          http.Handler
+	NodeStateHandler            http.Handler
+	DistributedAssignHandler    http.Handler
+	DistributedPreflightHandler http.Handler
+	DistributedProbeTCPHandler  http.Handler
+	DistributedLogsHandler      http.Handler
 	// Dialer may supply a private CA or enterprise proxy; TLS verification stays on.
 	Dialer *websocket.Dialer
 }
@@ -245,14 +249,24 @@ func (e *HandshakeError) Error() string {
 
 func (w *Worker) handler() http.Handler {
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		controlHandler := w.opts.DeploymentHandler
-		if r.URL.Path == ModelActionPath {
+		var controlHandler http.Handler
+		switch r.URL.Path {
+		case DeploymentPath:
+			controlHandler = w.opts.DeploymentHandler
+		case ModelActionPath:
 			controlHandler = w.opts.ModelActionHandler
-		}
-		if r.URL.Path == NodeStatePath {
+		case NodeStatePath:
 			controlHandler = w.opts.NodeStateHandler
+		case DistributedAssignPath:
+			controlHandler = w.opts.DistributedAssignHandler
+		case DistributedPreflightPath:
+			controlHandler = w.opts.DistributedPreflightHandler
+		case DistributedProbeTCPPath:
+			controlHandler = w.opts.DistributedProbeTCPHandler
+		case DistributedLogsPath:
+			controlHandler = w.opts.DistributedLogsHandler
 		}
-		if (r.URL.Path == DeploymentPath || r.URL.Path == ModelActionPath || r.URL.Path == NodeStatePath) && controlHandler != nil {
+		if controlHandler != nil {
 			if r.Method != http.MethodPost || r.URL.RawQuery != "" || r.URL.RawPath != "" {
 				http.Error(rw, "invalid deployment request", 400)
 				return

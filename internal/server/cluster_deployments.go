@@ -379,6 +379,21 @@ func (s *Server) modelDeploymentReference(id, except string) string {
 			return d.Name
 		}
 	}
+	for _, a := range s.cluster.LocalDistributedDeployments() {
+		if a.ID == except || a.Status.Phase == "deleted" || a.Desired == "deleted" {
+			continue
+		}
+		if a.Spec.Model.SourceType == "local_path" || a.Spec.Model.Repository == "" {
+			continue
+		}
+		artID := a.Spec.Model.Repository
+		if src := strings.ToLower(strings.TrimSpace(a.Spec.Model.ArtifactSource)); src != "" && src != "opencsg" {
+			artID = src + "/" + artID
+		}
+		if artID == id {
+			return a.Name
+		}
+	}
 	return ""
 }
 

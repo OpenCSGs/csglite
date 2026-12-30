@@ -71,6 +71,7 @@ func newClusterCmd() *cobra.Command {
 		newClusterRemoveCmd(),
 		newClusterModelsCmd(),
 		newClusterDeploymentsCmd(),
+		newClusterDistributedCmd(),
 		newClusterSyncCmd(),
 		newClusterExplainCmd(),
 		newClusterToggleCmd("enable", "/api/cluster/enable", "Switch cluster networking on (listener and discovery) without joining yet"),

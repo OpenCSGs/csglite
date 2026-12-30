@@ -192,6 +192,19 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("PUT /api/cluster/settings", s.withCluster(func(m *cluster.Manager) http.HandlerFunc { return m.Admin().HandleSettingsUpdate }))
 	mux.HandleFunc("GET /api/cluster/capabilities", s.requireFeature(license.FeatureDistributedCluster)(s.withCluster(func(m *cluster.Manager) http.HandlerFunc { return m.Admin().HandleCapabilities })))
 	mux.HandleFunc("POST /api/cluster/capabilities/refresh", s.requireFeature(license.FeatureDistributedCluster)(s.withCluster(func(m *cluster.Manager) http.HandlerFunc { return m.Admin().HandleCapabilitiesRefresh })))
+	// Distributed container cluster orchestration (EE). Write/preflight/start/publish
+	// routes are gated; read/logs/stop/delete remain ungated so expired-license
+	// operators can still inspect and cleanly remove running containers.
+	mux.HandleFunc("POST /api/cluster/distributed-deployments/preflight", s.requireFeature(license.FeatureDistributedCluster)(s.withCluster(func(m *cluster.Manager) http.HandlerFunc { return m.Admin().HandleDistributedPreflight })))
+	mux.HandleFunc("POST /api/cluster/distributed-deployments", s.requireFeature(license.FeatureDistributedCluster)(s.withCluster(func(m *cluster.Manager) http.HandlerFunc { return m.Admin().HandleDistributedDeploymentCreate })))
+	mux.HandleFunc("PUT /api/cluster/distributed-deployments/{id}", s.requireFeature(license.FeatureDistributedCluster)(s.withCluster(func(m *cluster.Manager) http.HandlerFunc { return m.Admin().HandleDistributedDeploymentUpdate })))
+	mux.HandleFunc("POST /api/cluster/distributed-deployments/{id}/start", s.requireFeature(license.FeatureDistributedCluster)(s.withCluster(func(m *cluster.Manager) http.HandlerFunc { return m.Admin().HandleDistributedDeploymentStart })))
+	mux.HandleFunc("POST /api/cluster/distributed-deployments/{id}/publish", s.requireFeature(license.FeatureDistributedCluster)(s.withCluster(func(m *cluster.Manager) http.HandlerFunc { return m.Admin().HandleDistributedDeploymentPublish })))
+	mux.HandleFunc("GET /api/cluster/distributed-deployments", s.withCluster(func(m *cluster.Manager) http.HandlerFunc { return m.Admin().HandleDistributedDeployments }))
+	mux.HandleFunc("GET /api/cluster/distributed-deployments/{id}", s.withCluster(func(m *cluster.Manager) http.HandlerFunc { return m.Admin().HandleDistributedDeploymentGet }))
+	mux.HandleFunc("GET /api/cluster/distributed-deployments/{id}/logs", s.withCluster(func(m *cluster.Manager) http.HandlerFunc { return m.Admin().HandleDistributedDeploymentLogs }))
+	mux.HandleFunc("POST /api/cluster/distributed-deployments/{id}/stop", s.withCluster(func(m *cluster.Manager) http.HandlerFunc { return m.Admin().HandleDistributedDeploymentStop }))
+	mux.HandleFunc("DELETE /api/cluster/distributed-deployments/{id}", s.withCluster(func(m *cluster.Manager) http.HandlerFunc { return m.Admin().HandleDistributedDeploymentDelete }))
 	mux.HandleFunc("GET /api/license", s.handleLicenseGet)
 	mux.HandleFunc("GET /api/license/usage", s.handleLicenseDeviceUsage)
 	mux.HandleFunc("PUT /api/license", s.handleLicenseImport)

@@ -24,16 +24,20 @@ import (
 )
 
 const (
-	NodeStatePath   = "/cluster/v1/node/state"
-	ModelActionPath = "/cluster/v1/models/action"
-	DeploymentPath  = "/cluster/v1/deployments/assign"
-	ConnectPath     = "/cluster/v1/connect"
-	ProtocolVersion = "1"
-	HeaderNode      = "X-CSGLite-Node-UUID"
-	HeaderToken     = "X-CSGLite-Node-Token"
-	HeaderProtocol  = "X-CSGLite-Cluster-Protocol"
-	maxControlBytes = 1 << 20
-	maxRequestBytes = 32 << 20
+	NodeStatePath            = "/cluster/v1/node/state"
+	ModelActionPath          = "/cluster/v1/models/action"
+	DeploymentPath           = "/cluster/v1/deployments/assign"
+	DistributedAssignPath    = "/cluster/v1/distributed/assign"
+	DistributedPreflightPath = "/cluster/v1/distributed/preflight"
+	DistributedProbeTCPPath  = "/cluster/v1/distributed/probe-tcp"
+	DistributedLogsPath      = "/cluster/v1/distributed/logs"
+	ConnectPath              = "/cluster/v1/connect"
+	ProtocolVersion          = "1"
+	HeaderNode               = "X-CSGLite-Node-UUID"
+	HeaderToken              = "X-CSGLite-Node-Token"
+	HeaderProtocol           = "X-CSGLite-Cluster-Protocol"
+	maxControlBytes          = 1 << 20
+	maxRequestBytes          = 32 << 20
 )
 
 var ErrOffline = errors.New("public cluster node is offline")

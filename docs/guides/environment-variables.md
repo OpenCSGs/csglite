@@ -180,9 +180,11 @@ native SGLang 只在 Linux + CUDA/ROCm 上可用；macOS/Windows 继续使用 ll
 | `CSGHUB_LITE_CLUSTER_DISCOVERY` | `mdns` 用多播 DNS 自动发现；`none` 只用静态地址与成员表 | `mdns` |
 | `CSGHUB_LITE_CLUSTER_ADVERTISE_HOST` | 多网卡机器上对外公布的主机名或 IP | 未设置，自动取对方连过来的地址 |
 | `CSGHUB_LITE_CLUSTER_DISABLED` | `1` 时不启动集群组件，`/api/cluster*` 返回 503 | 未设置 |
+| `CSGHUB_LITE_DOCKER_MODEL_DIRS` | 分布式容器部署（EE）`local_path` 模式下允许只读挂载的额外宿主机目录白名单（按系统路径分隔符分隔，如 Linux `:`；不可通过 API 远程修改） | 仅允许节点 `model_dir` |
 
-详见 [`cluster` 命令](../cli/cluster.md) 与
-[局域网算力集群设计](lan-cluster-design.md)。
+详见 [`cluster` 命令](../cli/cluster.md)、
+[局域网算力集群设计](lan-cluster-design.md) 与
+[通用 Docker 容器化推理与多机分布式集群设计（EE）](distributed-container-cluster-design.md)。
 
 ## 开发和内部保留变量
 

@@ -324,3 +324,36 @@ func (g *Gateway) SetNodeState(ctx context.Context, node string, data []byte) (*
 	r.GetBody = nil
 	return g.roundTrip(node, r)
 }
+
+// DistributedAssign forwards a typed distributed container assignment over the tunnel.
+func (g *Gateway) DistributedAssign(ctx context.Context, node string, data []byte) (*http.Response, error) {
+	return g.postTypedControl(ctx, node, DistributedAssignPath, data, 1<<20)
+}
+
+// DistributedPreflight forwards a typed distributed preflight probe over the tunnel.
+func (g *Gateway) DistributedPreflight(ctx context.Context, node string, data []byte) (*http.Response, error) {
+	return g.postTypedControl(ctx, node, DistributedPreflightPath, data, 1<<20)
+}
+
+// DistributedProbeTCP forwards a typed interconnect TCP probe over the tunnel.
+func (g *Gateway) DistributedProbeTCP(ctx context.Context, node string, data []byte) (*http.Response, error) {
+	return g.postTypedControl(ctx, node, DistributedProbeTCPPath, data, 64<<10)
+}
+
+// DistributedLogs forwards a typed distributed container log request over the tunnel.
+func (g *Gateway) DistributedLogs(ctx context.Context, node string, data []byte) (*http.Response, error) {
+	return g.postTypedControl(ctx, node, DistributedLogsPath, data, 64<<10)
+}
+
+func (g *Gateway) postTypedControl(ctx context.Context, node, path string, data []byte, maxBytes int) (*http.Response, error) {
+	if len(data) > maxBytes || !json.Valid(data) {
+		return nil, errors.New("invalid control payload")
+	}
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://cluster-node"+path, bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	r.Header.Set("Content-Type", "application/json")
+	r.GetBody = nil
+	return g.roundTrip(node, r)
+}
