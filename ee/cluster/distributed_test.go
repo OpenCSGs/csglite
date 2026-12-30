@@ -1874,3 +1874,14 @@ func TestModelDestDirMatchesCanonicalRegistryModelDir(t *testing.T) {
 		}
 	}
 }
+
+func TestIsAbsTargetPathCrossPlatform(t *testing.T) {
+	if !isAbsTargetPath("/GenAI/Qwen3.8-27B-FP8") {
+		t.Fatal("expected POSIX path /GenAI/Qwen3.8-27B-FP8 to be accepted as an absolute worker target path")
+	}
+	for _, bad := range []string{"", "models/qwen", "./models/qwen", "../etc/passwd"} {
+		if isAbsTargetPath(bad) {
+			t.Fatalf("expected relative/empty path %q to be rejected", bad)
+		}
+	}
+}

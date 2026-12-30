@@ -660,7 +660,7 @@ func ValidateDistributedSpec(spec DistributedDeploymentSpec) error {
 			return errors.New("model.repository (namespace/name) is required for peer model source")
 		}
 	case "local_path":
-		if spec.Model.LocalPath == "" || !filepath.IsAbs(spec.Model.LocalPath) {
+		if !isAbsTargetPath(spec.Model.LocalPath) {
 			return errors.New("model.local_path must be an absolute path")
 		}
 		if strings.ContainsAny(spec.Model.LocalPath, "\r\n\x00") {
@@ -768,6 +768,18 @@ func ParseEnvLines(text string) (map[string]string, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// isAbsTargetPath reports whether p is an absolute path on either the local OS
+// or a POSIX worker host (leading '/'). Controllers running on Windows
+// routinely deploy local_path specs targeting Linux workers (e.g. "/models/qwen");
+// the target worker still enforces host-native filepath.IsAbs and symlink-aware
+// whitelist containment in ResolveWhitelistedModelDir.
+func isAbsTargetPath(p string) bool {
+	if p == "" {
+		return false
+	}
+	return filepath.IsAbs(p) || strings.HasPrefix(p, "/")
 }
 
 // AllowedDockerModelRoots returns the host-local directory whitelist permitted
