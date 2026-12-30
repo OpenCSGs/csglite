@@ -1888,3 +1888,350 @@ func TestIsAbsTargetPathCrossPlatform(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveControllerModelBaseURL(t *testing.T) {
+	makeMgr := func(ms ModelSource) *Manager {
+		host := &fakeDistTestHost{status: Status{ModelSource: ms}}
+		return &Manager{opts: Options{Host: host}}
+	}
+
+	// Empty controller config falls back to official defaults for OpenCSG/ModelScope, empty for HF.
+	mDefault := makeMgr(ModelSource{})
+	if got := mDefault.resolveControllerModelBaseURL(context.Background(), "opencsg"); got != "https://hub.opencsg.com" {
+		t.Fatalf("opencsg default = %q, want https://hub.opencsg.com", got)
+	}
+	if got := mDefault.resolveControllerModelBaseURL(context.Background(), ""); got != "https://hub.opencsg.com" {
+		t.Fatalf("empty source default = %q, want https://hub.opencsg.com", got)
+	}
+	if got := mDefault.resolveControllerModelBaseURL(context.Background(), "modelscope"); got != "https://modelscope.cn" {
+		t.Fatalf("modelscope default = %q, want https://modelscope.cn", got)
+	}
+	if got := mDefault.resolveControllerModelBaseURL(context.Background(), "huggingface"); got != "" {
+		t.Fatalf("hf empty default = %q, want empty", got)
+	}
+
+	// Auto HF endpoints (huggingface.co / hf-mirror.com) do NOT force override.
+	for _, autoHF := range []string{"https://huggingface.co", "https://huggingface.co/", "https://hf-mirror.com"} {
+		mHF := makeMgr(ModelSource{HFEndpoint: autoHF})
+		if got := mHF.resolveControllerModelBaseURL(context.Background(), "huggingface"); got != "" {
+			t.Fatalf("auto HF %q should not override, got %q", autoHF, got)
+		}
+	}
+
+	// Explicit custom endpoints on controller override all three sources (trimmed).
+	mCustom := makeMgr(ModelSource{
+		ServerURL:          "https://hub.corp.internal/",
+		ModelScopeEndpoint: "https://ms.corp.internal/",
+		HFEndpoint:         "https://hf.corp.internal/",
+	})
+	if got := mCustom.resolveControllerModelBaseURL(context.Background(), "opencsg"); got != "https://hub.corp.internal" {
+		t.Fatalf("custom opencsg = %q", got)
+	}
+	if got := mCustom.resolveControllerModelBaseURL(context.Background(), "modelscope"); got != "https://ms.corp.internal" {
+		t.Fatalf("custom modelscope = %q", got)
+	}
+	if got := mCustom.resolveControllerModelBaseURL(context.Background(), "huggingface"); got != "https://hf.corp.internal" {
+		t.Fatalf("custom hf = %q", got)
+	}
+}
+
+type recordingRegistryHost struct {
+	*fakeDistTestHost
+	gotBaseURL string
+	gotSource  string
+}
+
+func (h *recordingRegistryHost) ResolveLocalModelDir(string, string) (string, bool) {
+	return "", false
+}
+
+func (h *recordingRegistryHost) PrepareRegistryModel(_ context.Context, _, artifactSource, _, customBaseURL, _ string, _ func(int64, int64, int64, string)) (string, error) {
+	h.gotSource = artifactSource
+	h.gotBaseURL = customBaseURL
+	return h.modelDir, nil
+}
+
+func TestPrepareDistributedModelForwardsResolvedModelBaseURL(t *testing.T) {
+	recHost := &recordingRegistryHost{fakeDistTestHost: &fakeDistTestHost{modelDir: t.TempDir()}}
+	m := &Manager{opts: Options{Host: recHost}, logf: func(string, ...any) {}}
+	a := DistributedAssignment{
+		Spec: DistributedDeploymentSpec{
+			Model: DistributedModelSpec{
+				SourceType:     "registry",
+				Repository:     "Qwen/Qwen2.5-0.5B-Instruct",
+				ArtifactSource: "opencsg",
+			},
+		},
+		Plan: DistributedRuntimePlan{
+			ResolvedModelBaseURL: "https://hub.opencsg.com",
+		},
+	}
+	dir, err := m.prepareDistributedModel(context.Background(), a, "", "", nil)
+	if err != nil {
+		t.Fatalf("prepareDistributedModel failed: %v", err)
+	}
+	if dir != recHost.modelDir {
+		t.Fatalf("dir = %q, want %q", dir, recHost.modelDir)
+	}
+	if recHost.gotBaseURL != "https://hub.opencsg.com" || recHost.gotSource != "opencsg" {
+		t.Fatalf("PrepareRegistryModel got source=%q baseURL=%q, want opencsg / https://hub.opencsg.com", recHost.gotSource, recHost.gotBaseURL)
+	}
+}
+
+func TestCheckNodeVRAMHeadroomUMAAndDiscreteGPUs(t *testing.T) {
+	runCheck := func(st *Status, spec DistributedDeploymentSpec) []DistributedPreflightCheck {
+		var out []DistributedPreflightCheck
+		checkNodeVRAMHeadroom(st, spec, func(name, status, msg string) {
+			out = append(out, DistributedPreflightCheck{Name: name, Status: status, Message: msg})
+		})
+		return out
+	}
+
+	// 1. GB10 UMA node with ~24.7% free unified RAM (30.08 / 121.63 GiB).
+	gb10 := &Status{
+		GPUs: []GPUStatus{{Index: 0, Name: "NVIDIA GB10", VRAMTotal: 121630 << 20, Shared: true, UsageKnown: false}},
+		RAM:  RAMStatus{Total: 121630 << 20, Used: 91550 << 20, Unified: true},
+	}
+	// Requesting 0.30 must fail with recommended <= 0.15.
+	checks := runCheck(gb10, DistributedDeploymentSpec{Engine: "vllm", GPUMemoryUtilization: 0.30})
+	if len(checks) != 1 || checks[0].Status != "fail" || !strings.Contains(checks[0].Message, "<= 0.15") {
+		t.Fatalf("GB10 0.30 checks = %+v, want fail recommending <= 0.15", checks)
+	}
+	// Omitting gpu_memory_utilization defaults to 0.90 (vLLM) and must fail.
+	checksDefault := runCheck(gb10, DistributedDeploymentSpec{Engine: "vllm"})
+	if len(checksDefault) != 1 || checksDefault[0].Status != "fail" || !strings.Contains(checksDefault[0].Message, "0.90 (engine default)") {
+		t.Fatalf("GB10 default checks = %+v, want fail for 0.90 default", checksDefault)
+	}
+	// Requesting 0.22 is below 24.7% but within 5% margin -> warn.
+	checksWarn := runCheck(gb10, DistributedDeploymentSpec{Engine: "vllm", GPUMemoryUtilization: 0.22})
+	if len(checksWarn) != 1 || checksWarn[0].Status != "warn" {
+		t.Fatalf("GB10 0.22 checks = %+v, want warn", checksWarn)
+	}
+	// Requesting 0.15 -> pass.
+	checksPass := runCheck(gb10, DistributedDeploymentSpec{Engine: "vllm", GPUMemoryUtilization: 0.15})
+	if len(checksPass) != 1 || checksPass[0].Status != "pass" {
+		t.Fatalf("GB10 0.15 checks = %+v, want pass", checksPass)
+	}
+
+	// 2. Multi-GPU discrete node where GPU 0 is saturated (15% free) while GPU 1 is empty (95% free).
+	multiGPU := &Status{
+		GPUs: []GPUStatus{
+			{Index: 0, Name: "RTX 4090", VRAMTotal: 24 << 30, VRAMUsed: 20400 << 20, UsageKnown: true},
+			{Index: 1, Name: "RTX 4090", VRAMTotal: 24 << 30, VRAMUsed: 1200 << 20, UsageKnown: true},
+		},
+	}
+	checksDiscrete := runCheck(multiGPU, DistributedDeploymentSpec{Engine: "vllm", GPUMemoryUtilization: 0.30})
+	if len(checksDiscrete) != 1 || checksDiscrete[0].Status != "fail" || !strings.Contains(checksDiscrete[0].Message, "GPU 0") {
+		t.Fatalf("multi-GPU bottleneck checks = %+v, want fail on GPU 0", checksDiscrete)
+	}
+
+	// 3. Discrete GPU with UsageKnown == false must be skipped (not treated as 100% free).
+	unknownDiscrete := &Status{
+		GPUs: []GPUStatus{{Index: 0, Name: "H100", VRAMTotal: 80 << 30, UsageKnown: false}},
+	}
+	if checksUnknown := runCheck(unknownDiscrete, DistributedDeploymentSpec{Engine: "vllm", GPUMemoryUtilization: 0.90}); len(checksUnknown) != 0 {
+		t.Fatalf("unknown discrete GPU should skip vram_headroom, got %+v", checksUnknown)
+	}
+
+	// 4. Exact 0.30 free ratio boundary: requesting 0.35 recommends <= 0.25, and 0.25 must pass (no IEEE-754 warn jitter).
+	exact30 := &Status{
+		GPUs: []GPUStatus{{Index: 0, Name: "A100", VRAMTotal: 100 << 30, VRAMUsed: 70 << 30, UsageKnown: true}},
+	}
+	checksBoundaryFail := runCheck(exact30, DistributedDeploymentSpec{Engine: "vllm", GPUMemoryUtilization: 0.35})
+	if len(checksBoundaryFail) != 1 || checksBoundaryFail[0].Status != "fail" || !strings.Contains(checksBoundaryFail[0].Message, "<= 0.25") {
+		t.Fatalf("exact 0.30 boundary fail = %+v, want fail recommending <= 0.25", checksBoundaryFail)
+	}
+	checksBoundaryPass := runCheck(exact30, DistributedDeploymentSpec{Engine: "vllm", GPUMemoryUtilization: 0.25})
+	if len(checksBoundaryPass) != 1 || checksBoundaryPass[0].Status != "pass" {
+		t.Fatalf("exact 0.30 boundary 0.25 = %+v, want pass", checksBoundaryPass)
+	}
+}
+
+func TestRunDistributedOrchestrationPropagatesResolvedModelBaseURL(t *testing.T) {
+	// Controller is configured with https://hub.opencsg.com while Worker has stale https://yan.opencsg.com.
+	ctrlDir := t.TempDir()
+	ctrlHost := &fakeDistTestHost{
+		storageRoot: ctrlDir,
+		modelDir:    filepath.Join(ctrlDir, "models"),
+		tempDir:     filepath.Join(ctrlDir, "tmp"),
+		distEnabled: true,
+		status: Status{
+			Arch:        runtime.GOARCH,
+			ModelSource: ModelSource{ServerURL: "https://hub.opencsg.com/"},
+		},
+	}
+	ctrl, err := New(Options{Dir: filepath.Join(ctrlDir, "cluster"), Host: ctrlHost, Discoverer: NopDiscoverer{}, ListenAddr: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ctrl.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer ctrl.Stop()
+
+	workerDir := t.TempDir()
+	workerBase := &fakeDistTestHost{
+		storageRoot: workerDir,
+		modelDir:    filepath.Join(workerDir, "models"),
+		tempDir:     filepath.Join(workerDir, "tmp"),
+		distEnabled: true,
+		status: Status{
+			Arch:        runtime.GOARCH,
+			ModelSource: ModelSource{ServerURL: "https://yan.opencsg.com"},
+			GPUs:        []GPUStatus{{Index: 0, Name: "GB10", VRAMTotal: 128 << 30, Shared: true, UsageKnown: false}},
+			RAM:         RAMStatus{Total: 128 << 30, Used: 16 << 30, Unified: true},
+			Disk:        DiskStatus{Total: 500 << 30, Free: 200 << 30},
+		},
+	}
+	workerHost := &recordingRegistryHost{fakeDistTestHost: workerBase}
+	worker, err := New(Options{Dir: filepath.Join(workerDir, "cluster"), Host: workerHost, Discoverer: NopDiscoverer{}, ListenAddr: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker.SetContainerExecutor(newMockReadyDockerExecutor())
+	worker.nodeProbe = newNodeProbeCache(func(context.Context) NodeCapabilities {
+		return NodeCapabilities{
+			ProbedAt:   time.Now(),
+			Docker:     DockerCapability{Installed: true, Running: true, SocketAccessible: true, Version: "29.6.2", Architecture: runtime.GOARCH, NVIDIARuntime: true},
+			OSBaseline: OSBaselineInfo{Applicable: true, BootID: "boot-w1", GPUUnifiedMemory: true},
+		}
+	})
+	if err := worker.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer worker.Stop()
+
+	_, token, err := ctrl.CreateCluster("endpoint-override-e2e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := worker.Join(context.Background(), token, fmt.Sprintf("127.0.0.1:%d", ctrl.ListenPort())); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := worker.Store().UpdateSettings(func(s *Settings) { s.ManagedBy = ctrl.Identity().UUID }); err != nil {
+		t.Fatal(err)
+	}
+	worker.invalidateLocalStatus()
+	waitUntil(t, 8*time.Second, func() bool {
+		st := ctrl.candidateStatus(worker.Identity().UUID)
+		return st != nil && st.ManagedBy == ctrl.Identity().UUID && st.DistributedDeploymentCapable && st.Capabilities != nil
+	})
+
+	dep, err := ctrl.CreateDistributedDeployment(context.Background(), DistributedCreateRequest{
+		DistributedDeploymentSpec: DistributedDeploymentSpec{
+			Name:                 "override-e2e",
+			Engine:               "vllm",
+			Nodes:                []DistributedNodeRole{{NodeUUID: worker.Identity().UUID}},
+			TensorParallelSize:   1,
+			PipelineParallelSize: 1,
+			GPUMemoryUtilization: 0.20,
+			Image:                DistributedImageSpec{Ref: "vllm/vllm-openai:latest", SourceType: "local", PullPolicy: "never"},
+			Model:                DistributedModelSpec{SourceType: "registry", ArtifactSource: "opencsg", Repository: "Qwen/Qwen2.5-0.5B-Instruct"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateDistributedDeployment failed: %v", err)
+	}
+	waitUntil(t, 12*time.Second, func() bool {
+		cur, ok := ctrl.GetDistributedDeployment(dep.ID)
+		return ok && (cur.Status.Phase == "ready" || cur.Status.Phase == "failed")
+	})
+	cur, _ := ctrl.GetDistributedDeployment(dep.ID)
+	if cur.Status.Phase != "ready" {
+		t.Fatalf("expected deployment ready, got phase=%q err=%q", cur.Status.Phase, cur.Status.Error)
+	}
+	if workerHost.gotBaseURL != "https://hub.opencsg.com" {
+		t.Fatalf("worker PrepareRegistryModel received customBaseURL=%q, want controller https://hub.opencsg.com", workerHost.gotBaseURL)
+	}
+}
+
+func TestPreflightFallbackVRAMHeadroomForLegacyWorker(t *testing.T) {
+	// Verify that when a legacy worker omits vram_headroom during live preflight,
+	// the controller's heartbeat fallback attaches vram_headroom and blocks oversubscription.
+	dir := t.TempDir()
+	host := &fakeDistTestHost{
+		storageRoot: dir,
+		modelDir:    filepath.Join(dir, "models"),
+		tempDir:     filepath.Join(dir, "tmp"),
+		distEnabled: true,
+		status: Status{
+			Arch: runtime.GOARCH,
+			GPUs: []GPUStatus{{Index: 0, Name: "NVIDIA GB10", VRAMTotal: 121630 << 20, Shared: true, UsageKnown: false}},
+			RAM:  RAMStatus{Total: 121630 << 20, Used: 91550 << 20, Unified: true},
+			Disk: DiskStatus{Total: 500 << 30, Free: 200 << 30},
+		},
+	}
+	m, err := New(Options{Dir: filepath.Join(dir, "cluster"), Host: host, Discoverer: NopDiscoverer{}, ListenAddr: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.SetContainerExecutor(newMockReadyDockerExecutor())
+	m.nodeProbe = newNodeProbeCache(func(context.Context) NodeCapabilities {
+		return NodeCapabilities{
+			ProbedAt:   time.Now(),
+			Docker:     DockerCapability{Installed: true, Running: true, SocketAccessible: true, Version: "29.6.2", Architecture: runtime.GOARCH, NVIDIARuntime: true},
+			OSBaseline: OSBaselineInfo{Applicable: true, BootID: "boot-legacy", GPUUnifiedMemory: true},
+		}
+	})
+	if _, _, err := m.CreateCluster("vram-preflight-test"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify local live preflight rejects 0.30 and accepts 0.15 directly.
+	specHigh := DistributedDeploymentSpec{
+		Name:                 "vram-fail",
+		Engine:               "vllm",
+		Nodes:                []DistributedNodeRole{{NodeUUID: m.Identity().UUID}},
+		TensorParallelSize:   1,
+		PipelineParallelSize: 1,
+		GPUMemoryUtilization: 0.30,
+		Image:                DistributedImageSpec{Ref: "vllm/vllm-openai:latest", SourceType: "local", PullPolicy: "never"},
+		Model:                DistributedModelSpec{SourceType: "registry", ArtifactSource: "opencsg", Repository: "Qwen/Qwen3-0.6B"},
+	}
+	preFail, err := m.PreflightDistributedDeployment(context.Background(), specHigh)
+	if err != nil {
+		t.Fatalf("PreflightDistributedDeployment(0.30) err: %v", err)
+	}
+	if preFail.OK || len(preFail.Nodes) != 1 || !hasPreflightCheck(preFail.Nodes[0].Checks, "vram_headroom") {
+		t.Fatalf("expected vram_headroom fail on 0.30, got %+v", preFail)
+	}
+	// Verify 0.15 passes live preflight with exactly one vram_headroom check (no duplicate from fallback).
+	specOK := specHigh
+	specOK.Name = "vram-ok"
+	specOK.GPUMemoryUtilization = 0.15
+	prePass, err := m.PreflightDistributedDeployment(context.Background(), specOK)
+	if err != nil {
+		t.Fatalf("PreflightDistributedDeployment(0.15) err: %v", err)
+	}
+	if !prePass.OK {
+		t.Fatalf("expected preflight pass on 0.15, got %+v", prePass)
+	}
+	vramCount := 0
+	for _, c := range prePass.Nodes[0].Checks {
+		if c.Name == "vram_headroom" {
+			vramCount++
+		}
+	}
+	if vramCount != 1 {
+		t.Fatalf("expected exactly 1 vram_headroom check (no duplicate fallback), got %d", vramCount)
+	}
+
+	// Verify legacy fallback path explicitly when worker checks omit vram_headroom.
+	legacyResp := DistributedPreflightNodeResult{
+		NodeUUID: "legacy-gb10-worker",
+		NodeName: "GB10T02-N03",
+		OK:       true,
+		Checks:   []DistributedPreflightCheck{{Name: "docker_gpu", Status: "pass", Message: "ready"}},
+	}
+	if !hasPreflightCheck(legacyResp.Checks, "vram_headroom") {
+		checkNodeVRAMHeadroom(&host.status, specHigh, func(name, status, msg string) {
+			legacyResp.Checks = append(legacyResp.Checks, DistributedPreflightCheck{Name: name, Status: status, Message: msg})
+			if status == "fail" {
+				legacyResp.OK = false
+			}
+		})
+	}
+	if legacyResp.OK || !hasPreflightCheck(legacyResp.Checks, "vram_headroom") {
+		t.Fatalf("expected legacy fallback to fail on 0.30, got %+v", legacyResp)
+	}
+}

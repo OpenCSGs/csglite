@@ -264,3 +264,50 @@ func TestDistributedContainerEngineForwardsProxierInterfaces(t *testing.T) {
 		t.Fatalf("Embeddings status = %d, want 200", eresp.StatusCode)
 	}
 }
+
+func TestPrepareRegistryModelCrossOriginOverrideClearsLocalToken(t *testing.T) {
+	var gotAuth string
+	var gotPath string
+	overrideSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotPath = r.URL.Path
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"msg":"not found"}`))
+	}))
+	defer overrideSrv.Close()
+
+	s := newTestServer(t)
+	s.cfg.ServerURL = "https://yan.opencsg.com"
+	s.cfg.Token = "yan-static-token"
+	h := &clusterHost{s: s}
+
+	// 1. Cross-origin override without explicit authToken must NOT leak worker's yan-static-token.
+	_, err := h.PrepareRegistryModel(context.Background(), "Qwen/Qwen2.5-0.5B-Instruct", "opencsg", "", overrideSrv.URL, "", nil)
+	if err == nil {
+		t.Fatal("expected 404 error from mock override server")
+	}
+	if gotPath != "/api/v1/models/Qwen/Qwen2.5-0.5B-Instruct" {
+		t.Fatalf("expected request to hit override server, got path=%q", gotPath)
+	}
+	if gotAuth != "" {
+		t.Fatalf("cross-origin override leaked worker static token: Authorization=%q", gotAuth)
+	}
+	if s.cfg.ServerURL != "https://yan.opencsg.com" || s.cfg.Token != "yan-static-token" {
+		t.Fatalf("PrepareRegistryModel mutated persisted worker config: url=%q tok=%q", s.cfg.ServerURL, s.cfg.Token)
+	}
+
+	// 2. Explicit transient authToken IS forwarded to the override server.
+	gotAuth = ""
+	_, _ = h.PrepareRegistryModel(context.Background(), "Qwen/Qwen2.5-0.5B-Instruct", "opencsg", "", overrideSrv.URL, "transient-tok", nil)
+	if gotAuth != "Bearer transient-tok" {
+		t.Fatalf("expected explicit transient token to be forwarded, got Authorization=%q", gotAuth)
+	}
+
+	// 3. Same-origin override (even with trailing slash difference) preserves worker's static token.
+	s.cfg.ServerURL = overrideSrv.URL + "/"
+	gotAuth = ""
+	_, _ = h.PrepareRegistryModel(context.Background(), "Qwen/Qwen2.5-0.5B-Instruct", "opencsg", "", overrideSrv.URL, "", nil)
+	if gotAuth != "Bearer yan-static-token" {
+		t.Fatalf("same-origin override should preserve worker static token, got Authorization=%q", gotAuth)
+	}
+}

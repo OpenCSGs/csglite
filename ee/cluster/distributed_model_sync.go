@@ -82,7 +82,11 @@ func (m *Manager) prepareDistributedModel(
 				m.logf("cluster: peer model copy unavailable for %s (%v); falling back to registry %s", ms.Repository, err, ms.ArtifactSource)
 			}
 		}
-		return host.PrepareRegistryModel(ctx, ms.Repository, ms.ArtifactSource, ms.Revision, "", authToken, func(completed, total, speed int64, detail string) {
+		overrideBaseURL := strings.TrimSpace(a.Plan.ResolvedModelBaseURL)
+		if overrideBaseURL != "" && m.logf != nil {
+			m.logf("cluster: preparing registry model %s (%s) via controller endpoint %s", ms.Repository, ms.ArtifactSource, overrideBaseURL)
+		}
+		return host.PrepareRegistryModel(ctx, ms.Repository, ms.ArtifactSource, ms.Revision, overrideBaseURL, authToken, func(completed, total, speed int64, detail string) {
 			if onProgress != nil {
 				onProgress(detail, completed, total, speed)
 			}

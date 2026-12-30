@@ -264,28 +264,47 @@ func (h *clusterHost) PrepareRegistryModel(
 		return "", err
 	}
 	mgr := h.s.manager
-	if strings.TrimSpace(customBaseURL) != "" || strings.TrimSpace(authToken) != "" {
+	overrideURL := strings.TrimRight(strings.TrimSpace(customBaseURL), "/")
+	trimmedTok := strings.TrimSpace(authToken)
+	if overrideURL != "" || trimmedTok != "" {
 		// Build an in-memory config override without persisting secrets or custom URLs.
 		cfgCopy := *h.s.cfg
-		if strings.TrimSpace(customBaseURL) != "" {
+		if overrideURL != "" {
 			switch src {
 			case modelregistry.SourceHuggingFace:
-				cfgCopy.HuggingFaceEndpoint = strings.TrimRight(strings.TrimSpace(customBaseURL), "/")
+				workerURL := strings.TrimRight(strings.TrimSpace(config.ResolveHuggingFaceEndpoint(h.s.cfg.HuggingFaceEndpoint)), "/")
+				cfgCopy.HuggingFaceEndpoint = overrideURL
+				if trimmedTok == "" && !strings.EqualFold(overrideURL, workerURL) {
+					cfgCopy.HuggingFaceToken = ""
+				}
 			case modelregistry.SourceModelScope:
-				cfgCopy.ModelScopeEndpoint = strings.TrimRight(strings.TrimSpace(customBaseURL), "/")
+				workerURL := strings.TrimRight(strings.TrimSpace(h.s.cfg.ModelScopeEndpoint), "/")
+				if workerURL == "" {
+					workerURL = config.DefaultModelScopeEndpoint
+				}
+				cfgCopy.ModelScopeEndpoint = overrideURL
+				if trimmedTok == "" && !strings.EqualFold(overrideURL, workerURL) {
+					cfgCopy.ModelScopeToken = ""
+				}
 			default:
-				cfgCopy.ServerURL = strings.TrimRight(strings.TrimSpace(customBaseURL), "/")
+				workerURL := strings.TrimRight(strings.TrimSpace(h.s.cfg.ServerURL), "/")
+				if workerURL == "" {
+					workerURL = config.DefaultServerURL
+				}
+				cfgCopy.ServerURL = overrideURL
+				if trimmedTok == "" && !strings.EqualFold(overrideURL, workerURL) {
+					cfgCopy.Token = ""
+				}
 			}
 		}
-		if strings.TrimSpace(authToken) != "" {
-			tok := strings.TrimSpace(authToken)
+		if trimmedTok != "" {
 			switch src {
 			case modelregistry.SourceHuggingFace:
-				cfgCopy.HuggingFaceToken = tok
+				cfgCopy.HuggingFaceToken = trimmedTok
 			case modelregistry.SourceModelScope:
-				cfgCopy.ModelScopeToken = tok
+				cfgCopy.ModelScopeToken = trimmedTok
 			default:
-				cfgCopy.Token = tok
+				cfgCopy.Token = trimmedTok
 			}
 		}
 		mgr = model.NewManager(&cfgCopy)

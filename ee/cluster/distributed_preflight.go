@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"runtime"
@@ -235,6 +236,21 @@ func (m *Manager) preflightDistributedDeployment(ctx context.Context, spec Distr
 			stCopy.Capabilities = cloneCapabilities(resp.Nodes[i].Capabilities)
 			nodeStatuses[nr.NodeUUID] = &stCopy
 		}
+		// Fallback VRAM headroom check for older workers that did not emit
+		// vram_headroom directly during RunLocalDistributedPreflight.
+		if !hasPreflightCheck(resp.Nodes[i].Checks, "vram_headroom") && nodeStatuses[nr.NodeUUID] != nil {
+			checkNodeVRAMHeadroom(nodeStatuses[nr.NodeUUID], spec, func(name, status, msg string) {
+				resp.Nodes[i].Checks = append(resp.Nodes[i].Checks, DistributedPreflightCheck{
+					Name:    name,
+					Status:  status,
+					Message: msg,
+				})
+				if status == "fail" {
+					resp.Nodes[i].OK = false
+					resp.OK = false
+				}
+			})
+		}
 	}
 
 	// Cross-node architecture consistency & TP*PP GPU math.
@@ -372,6 +388,111 @@ func firstNonEmptyStr(a, b string) string {
 		return a
 	}
 	return b
+}
+
+func hasPreflightCheck(checks []DistributedPreflightCheck, name string) bool {
+	for _, c := range checks {
+		if c.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func effectiveGPUMemoryUtilization(spec DistributedDeploymentSpec) float64 {
+	if spec.GPUMemoryUtilization > 0 {
+		return spec.GPUMemoryUtilization
+	}
+	if strings.EqualFold(strings.TrimSpace(spec.Engine), "sglang") {
+		return 0.85
+	}
+	return 0.90
+}
+
+// nodeVRAMHeadroom returns the bottleneck GPU/UMA free memory ratio on st.
+// Shared/UMA GPUs (such as NVIDIA GB10) evaluate the unified memory pool once;
+// discrete GPUs are evaluated individually only when UsageKnown is true so
+// multi-GPU nodes catch a single saturated card and unknown drivers are never
+// misclassified as 100% free.
+func nodeVRAMHeadroom(st *Status) (freeBytes, totalBytes uint64, minFreeRatio float64, label string, ok bool) {
+	if st == nil || len(st.GPUs) == 0 {
+		return 0, 0, 0, "", false
+	}
+	sharedChecked := false
+	for _, g := range st.GPUs {
+		if g.Shared {
+			if sharedChecked {
+				continue
+			}
+			sharedChecked = true
+			gt := g.VRAMTotal
+			if gt == 0 && st.RAM.Total > 0 {
+				gt = st.RAM.Total
+			}
+			if gt == 0 {
+				continue
+			}
+			var free uint64
+			if !g.UsageKnown {
+				if st.RAM.Total == 0 {
+					continue
+				}
+				if st.RAM.Total > st.RAM.Used {
+					free = st.RAM.Total - st.RAM.Used
+				}
+				if free > gt {
+					free = gt
+				}
+			} else if gt > g.VRAMUsed {
+				free = gt - g.VRAMUsed
+			}
+			ratio := float64(free) / float64(gt)
+			if !ok || ratio < minFreeRatio {
+				freeBytes, totalBytes, minFreeRatio, label, ok = free, gt, ratio, "unified GPU memory", true
+			}
+			continue
+		}
+		if !g.UsageKnown || g.VRAMTotal == 0 {
+			continue
+		}
+		var free uint64
+		if g.VRAMTotal > g.VRAMUsed {
+			free = g.VRAMTotal - g.VRAMUsed
+		}
+		ratio := float64(free) / float64(g.VRAMTotal)
+		if !ok || ratio < minFreeRatio {
+			freeBytes, totalBytes, minFreeRatio, label, ok = free, g.VRAMTotal, ratio, fmt.Sprintf("GPU %d", g.Index), true
+		}
+	}
+	return freeBytes, totalBytes, minFreeRatio, label, ok
+}
+
+func checkNodeVRAMHeadroom(st *Status, spec DistributedDeploymentSpec, add func(name, status, msg string)) {
+	freeBytes, totalBytes, freeRatio, label, ok := nodeVRAMHeadroom(st)
+	if !ok || totalBytes == 0 {
+		return
+	}
+	reqUtil := effectiveGPUMemoryUtilization(spec)
+	reqLabel := fmt.Sprintf("%.2f", reqUtil)
+	if spec.GPUMemoryUtilization <= 0 {
+		reqLabel += " (engine default)"
+	}
+	freeGiB := float64(freeBytes) / (1 << 30)
+	totalGiB := float64(totalBytes) / (1 << 30)
+	if reqUtil > freeRatio {
+		suggested := math.Floor((freeRatio-0.05+1e-9)*20) / 20
+		if suggested >= 0.05 {
+			add("vram_headroom", "fail", fmt.Sprintf("%s free memory %.1f/%.1f GiB (%.1f%%) is below requested gpu_memory_utilization=%s; lower it to <= %.2f or free GPU memory", label, freeGiB, totalGiB, freeRatio*100, reqLabel, suggested))
+		} else {
+			add("vram_headroom", "fail", fmt.Sprintf("%s free memory %.1f/%.1f GiB (%.1f%%) is below requested gpu_memory_utilization=%s; free GPU memory before launching", label, freeGiB, totalGiB, freeRatio*100, reqLabel))
+		}
+		return
+	}
+	if reqUtil > freeRatio-0.05+1e-9 {
+		add("vram_headroom", "warn", fmt.Sprintf("%s free memory %.1f/%.1f GiB (%.1f%%) leaves tight headroom above gpu_memory_utilization=%s", label, freeGiB, totalGiB, freeRatio*100, reqLabel))
+		return
+	}
+	add("vram_headroom", "pass", fmt.Sprintf("%s free memory %.1f/%.1f GiB (%.1f%%) satisfies gpu_memory_utilization=%s", label, freeGiB, totalGiB, freeRatio*100, reqLabel))
 }
 
 func (m *Manager) checkMemoryAndCoexistence(spec DistributedDeploymentSpec, excludeDeploymentID string, nodes []DistributedPreflightNodeResult, addCheck func(name, status, msg string)) {
@@ -862,6 +983,7 @@ func (m *Manager) handleNodePreflight(ctx context.Context, req DistributedNodePr
 				add("docker_gpu", "pass", fmt.Sprintf("Docker %s with GPU passthrough ready", dc.Version))
 			}
 		}
+		checkNodeVRAMHeadroom(st, req.Spec, add)
 	}
 
 	// Disk reserve check.

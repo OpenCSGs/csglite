@@ -85,12 +85,13 @@ flowchart TB
 
 ## 4. 预检、按轨选网与同组互通实测
 
-在创建、启动或调用 `POST /api/cluster/distributed-deployments/preflight` 时，控制面并发向全组 N 节点发起实时预检，返回逐节点 `pass` / `warn` / `fail` 报告：
+在创建、启动或调用 `POST /api/cluster/distributed-deployments/preflight` 时，控制面并发向全组 N 节点发起预检，返回逐节点 `pass` / `warn` / `fail` 报告：
 
 1. **成员与授权校验**：节点在线、`state == active`、`distributed_deployment_capable == true`、`capabilities != nil`、满足 `QuotaMaxClusterNodes`、满足 LAN `managed_by` 或 Public Master 归属。
 2. **运行时、架构与并行度校验**：Docker 与 GPU 运行时就绪、全组 CPU 架构一致、`TP >= 1`、`PP >= 1`、`TP * PP <= totalGPUs`（`N > 1` 时校验与全组 GPU 拓扑匹配）；`vLLM` 多机 `ray` 模式校验镜像内含 `ray`。
-3. **资源防超卖与端口协商**：
+3. **资源防超卖、实时空闲显存与端口协商**：
    - 磁盘余量校验（含 `DiskReserveGB`）；
+   - **节点实时空闲显存校验（`vram_headroom`）**：逐节点结合当前可用显存（GB10 等 UMA 统一内存节点按 `VRAMFree / VRAMTotal`，多卡独立 GPU 节点按单卡最小空闲比例）校验请求的 `gpu_memory_utilization`（未填时按引擎默认值 vLLM `0.90` / SGLang `0.85`），超限时直接拦截并给出建议安全上限（对旧版 Worker 由主控端心跳状态兜底）；
    - `N=1` 允许同节点多容器共存，校验剩余内存及同节点活跃容器 `gpu_memory_utilization` 配额总和 `<= 0.95`；`N>1` 防止与已有独占多机任务冲突超卖；
    - `N=1` 仅分配 Head `127.0.0.1:<ServePort>`；`N>1` 协商全组空闲 `DistPort`（Ray 模式额外检查 `[DistPort, DistPort+2]` 与 `[DistPort+10, DistPort+99]`，且固定 `--include-dashboard=false`）。
 4. **按轨（Per-Rail）高速选网与 MTU 校验（`N > 1`）**：
@@ -114,7 +115,7 @@ flowchart TB
 4. **本地已有镜像**（`local` 或 `pull_policy: never`）：零网络请求，直接本地校验。
 
 ### 5.2 四类模型源与超大文件加固
-1. **公开仓库**（`registry`：OpenCSG / HuggingFace / ModelScope）：默认首节点拉取后经高速内网 Peer 级联扩散，内网不可直通时回退各节点并发拉取。
+1. **公开仓库**（`registry`：OpenCSG / HuggingFace / ModelScope）：控制面下发执行计划时自动注入 `ResolvedModelBaseURL`——OpenCSG 与 ModelScope 统一以主控配置的端点为准（默认 `https://hub.opencsg.com` / `https://modelscope.cn`），HuggingFace 仅在主控显式配置自定义镜像时覆盖；Worker 侧在内存中临时覆盖且不修改本地 `config.json`（跨站覆盖且未传临时 Token 时自动清空原站静态 Token 防泄露）。默认首节点拉取后经高速内网 Peer 级联扩散，内网不可直通时回退各节点并发拉取。
 2. **自定义私有或局域网仓库 / 镜像站 / HTTP 地址**（`custom_url`）：支持自定义 Mirror Base URL、HTTP 归档或文件清单地址。
 3. **集群指定源节点**（`peer`, `source_node_uuid`）：优先同网段高速 IP 建连；在 `GET /cluster/v1/model-file` 上向后兼容支持 `Range: bytes=<offset>-`（`206 Partial Content` + `Trailer: X-CSGLite-Range-SHA256`），配合接收端 `.part` + `.part.meta` 与可选 `BundleFile.SHA256` 校验及 120s 空闲超时，稳健支撑 >100 GB 单分片与 476 GB 模型；同步支持 `Revision` 对齐与 4/8 机级联扩散。
 4. **节点白名单本地目录直挂**（`local_path`）：预检通过后直接只读挂载 `/models:ro`。
@@ -223,8 +224,8 @@ flowchart TB
 
 节点入群后，镜像拉取、模型下载、跨机同步与容器启停均由主控下发至 Linux 节点后台完成。
 
-#### 方式一：Web UI 3 步一键部署向导（推荐）
-打开主控 Web UI `http://localhost:11435` →「集群」→「分布式集群」→ 点击 **`+ 新建分布式部署`**：
+#### 方式一：Web UI 容器推理部署向导（推荐）
+打开主控 Web UI `http://localhost:11435` →「集群」→「分布式集群」→ 点击 **`+ 新建容器部署`**：
 
 1. **第 1 步 — 节点与拓扑**
    - 填写**部署名称**（如 `qwen3-tp2`）；
@@ -232,30 +233,30 @@ flowchart TB
    - 选择**服务类型**：`Chat / Completion` 或 `Embedding`；
    - 设置**张量并行 `TP`** / **流水线并行 `PP`**（如 2 台单卡机填 `TP=2, PP=1`）；
    - 按顺序勾选参与的 Linux 节点（第 1 个为 `Head Rank 0`，其余为 `Worker`）。
-2. **第 2 步 — 镜像版本、模型地址与高级参数**
-   - **Docker 镜像地址与来源**：
-     - `Public / Private Registry`：直接填镜像与 tag（如 x86_64 常用 `vllm/vllm-openai:latest`、`lmsysorg/sglang:latest`，ARM64 / Blackwell 如 GB10 可用 `nvcr.io/nvidia/vllm:26.01-py3`、`lmsysorg/sglang:spark`，或私有 Harbor 地址）；私有仓库可填一次性内存凭据（不落盘）。
-     - `LAN HTTP(S) Archive`：填内网 `.tar`/`.tar.gz`/`.tar.zst` 归档 URL，节点流式下载并 `docker load`。
-     - `Cluster Peer Node`：指定（或自动发现）已有该镜像的集群节点，经高速内网流式分发到其他节点。
-     - `Local Cached Image`：直接使用节点本地已有镜像，不联网拉取。
-   - **模型版本与来源**：
-     - `Public Registry`：选择 `OpenCSG`、`ModelScope` 或 `HuggingFace`，填写仓库名（如 `Qwen/Qwen2.5-0.5B-Instruct`、`Qwen/Qwen3-0.6B`）；若节点已下载过同名模型会自动复用，多机部署时由 1 台拉取后经内网 Peer 级联同步（`1 → 2 → 4 → 8`）到其余节点。
-     - `Private / LAN Mirror`：填自定义内网 Mirror Base URL 或 HTTP 归档地址。
-     - `Cluster Source Node`：从指定已有模型的集群节点同步。
-     - `Whitelisted Local Directory`：填节点白名单内已有模型绝对路径（如 `/data/models/Qwen3-32B`），只读零拷贝直挂进容器 `/models`。
-   - **高级运行时参数（按需展开）**：
-     - **显存占比（`gpu_memory_utilization`）**：单机独占可填 `0.6–0.85`；**单机双容器共存**建议按需拆分（如两个容器各 `0.15`–`0.45`，总和 ≤ `0.95`）。
+2. **第 2 步 — 引擎镜像与模型**
+   - **推理引擎镜像（Docker）**（优先自动带入同引擎历史部署镜像，无历史时 vLLM 默认 `nvcr.io/nvidia/vllm:26.12-py3`、SGLang 默认 `lmsysorg/sglang:latest`，下方支持快捷切换）：
+     - `引擎镜像仓库（公有 / 私有）`：填写引擎 Docker 镜像地址与 tag（如双架构国内直连可用 `nvcr.io/nvidia/vllm:26.12-py3` / `26.01-py3`，或 `vllm/vllm-openai:latest`、`lmsysorg/sglang:latest`、私有 Harbor 地址）；私有仓库可填一次性内存凭据（不落盘）。
+     - `局域网 HTTP(S) 引擎镜像归档`：填内网 `.tar`/`.tar.gz`/`.tar.zst` 归档 URL，节点流式下载并 `docker load`。
+     - `集群节点分发（引擎镜像）`：指定（或自动发现）已有该镜像的集群节点，经高速内网流式分发到其他节点。
+     - `节点本地已有引擎镜像（离线）`：直接使用节点本地已有镜像，不联网拉取。
+   - **模型信息与来源**（默认优先带入集群已有本地模型，无本地模型时默认 `Qwen/Qwen3-0.6B`）：
+     - `公共模型仓库`：选择 `OpenCSG`、`ModelScope` 或 `HuggingFace`（界面同步展示主控统一生效的仓库地址，如 `https://hub.opencsg.com`，并自动覆盖各 Worker），填写仓库名（如 `Qwen/Qwen3-0.6B`、`Qwen/Qwen2.5-0.5B-Instruct`）；若节点已下载过同名模型会自动复用，多机部署时由 1 台拉取后经内网 Peer 级联同步（`1 → 2 → 4 → 8`）到其余节点。
+     - `私有 / 局域网模型镜像站或 HTTP 地址`：填自定义内网 Mirror Base URL（默认带入平台默认地址如 `https://hub.opencsg.com`）或 HTTP 归档地址。
+     - `集群节点高速同步（模型）`：从指定已有模型的集群节点同步。
+     - `节点白名单本地模型目录`：填节点白名单内已有模型绝对路径（如 `/data/models/Qwen3-32B`），只读零拷贝直挂进容器 `/models`。
+   - **高级运行时参数（显存告警时自动展开）**：
+     - **显存占用比例（`gpu_memory_utilization`）**：界面实时展示已选节点最低可用显存与推荐上限；单机独占可填 `0.6–0.85`；**单机双容器共存**建议按需拆分（如两个容器各 `0.15`–`0.45`，总和 ≤ `0.95`）。
      - **引擎自定义启动参数（`ExtraArgs`）**：Web UI 中用**空格分隔**（如 `--max-model-len 4096 --reasoning-parser qwen3`）；CLI 中用 `--arg` 逐个参数重复传入（`--arg --max-model-len --arg 4096`）。
      - **自定义环境变量（`ExtraEnv`）**：Web UI 中**每行一条 `KEY=VALUE`**（CLI 用 `--env KEY=VALUE`），例如多机剩余显存不均运行 SGLang 时添加 `SGL_DISABLE_TP_MEMORY_INBALANCE_CHECK=1`，或覆盖自动推导的 `NCCL_*` / `GLOO_*`。
-3. **第 3 步 — 实时预检与一键启动**
-   - 点击「执行实时预检」：并发校验各节点授权、Docker/GPU、CPU 架构一致、磁盘与显存配额、端口占用，多机时自动按轨优选高速互联子网并执行真实 TCP 互通测试；
-   - 预检通过后点击「一键启动部署」，在列表卡片实时查看各节点镜像/模型同步进度与就绪状态。
+3. **第 3 步 — 预检与启动**
+   - 点击「执行预检」：并发校验各节点授权、Docker/GPU、节点实时空闲显存、CPU 架构一致、磁盘与显存配额、端口占用，多机时自动按轨优选高速互联子网并执行真实 TCP 互通测试；
+   - 预检通过后点击「启动部署」，在列表卡片实时查看各节点镜像/模型同步进度与就绪状态（已停止或失败的部署可在卡片点击「编辑」修改配置后保存或保存并启动）。
 
 #### 方式二：CLI 4 类高频场景命令速查（均在主控机执行）
 
 > - 先通过 `csghub-lite cluster status` 获取各 Linux 节点的 `<NODE1_UUID>`、`<NODE2_UUID>`。
-> - 下方镜像地址请按节点架构选择（x86_64 常用 `vllm/vllm-openai:latest`、`lmsysorg/sglang:latest`；ARM64 / GB10 可用 `nvcr.io/nvidia/vllm:26.01-py3`、`lmsysorg/sglang:spark` 或内网私有镜像）。
-> - 任一部署命令把 `create` 换成 `preflight` 即可先单独执行实时预检（`csghub-lite cluster dist preflight ...`），确认无阻断项后再创建。
+> - 下方镜像地址请按网络与架构选择（`nvcr.io/nvidia/vllm:26.12-py3` / `26.01-py3` 支持 `amd64` / `arm64` 双架构且国内直连可拉；有 Docker Hub 代理/加速也可用 `vllm/vllm-openai:latest`、`lmsysorg/sglang:latest`，或内网私有镜像）。
+> - 任一部署命令把 `create` 换成 `preflight` 即可先单独执行预检（`csghub-lite cluster dist preflight ...`），确认无阻断项后再创建。
 
 1. **单 Linux 跑单模型（外置 Windows/macOS 控单 Linux 或纯 Linux 单机相同）**：
    ```sh
