@@ -1465,6 +1465,9 @@ func TestUpdateDistributedDeploymentRebuildsNodesAndResetsState(t *testing.T) {
 	newSpec := d.Spec
 	newSpec.Nodes = []DistributedNodeRole{{NodeUUID: m.Identity().UUID}, {NodeUUID: "node-b"}}
 	newSpec.TensorParallelSize = 2
+	// Force cold local status cache so UpdateDistributedDeployment exercises
+	// LocalStatus() refresh and guards against re-entrant deploymentStore locks.
+	m.invalidateLocalStatus()
 	updated, err := m.UpdateDistributedDeployment(d.ID, newSpec)
 	if err != nil {
 		t.Fatalf("UpdateDistributedDeployment failed: %v", err)

@@ -159,6 +159,15 @@ func (m *Manager) UpdateDistributedDeployment(id string, spec DistributedDeploym
 			return DistributedDeployment{}, errors.New("distributed deployment name already exists")
 		}
 	}
+	// Resolve node names BEFORE acquiring m.deployments.mu to avoid a
+	// re-entrant deadlock when candidateStatus refreshes LocalStatus() ->
+	// deploymentModels() -> m.deployments.list().
+	nodeNames := make(map[string]string, len(spec.Nodes))
+	for _, n := range spec.Nodes {
+		if st := m.candidateStatus(n.NodeUUID); st != nil {
+			nodeNames[n.NodeUUID] = st.Name
+		}
+	}
 	var updated DistributedDeployment
 	err := m.deployments.updateDistributed(id, func(d *DistributedDeployment, exists bool) error {
 		if !exists {
@@ -177,13 +186,9 @@ func (m *Manager) UpdateDistributedDeployment(id string, spec DistributedDeploym
 			if i == 0 {
 				role = "head"
 			}
-			nodeName := ""
-			if st := m.candidateStatus(n.NodeUUID); st != nil {
-				nodeName = st.Name
-			}
 			nodes[n.NodeUUID] = DistributedNodeStatus{
 				NodeUUID:  n.NodeUUID,
-				NodeName:  nodeName,
+				NodeName:  nodeNames[n.NodeUUID],
 				Role:      role,
 				Rank:      i,
 				Phase:     "stopped",
