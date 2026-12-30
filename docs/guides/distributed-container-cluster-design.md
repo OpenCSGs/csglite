@@ -137,3 +137,203 @@ flowchart TB
 - 既有单机托管部署（`/api/cluster/deployments`）、CE 2 节点集群、公网 Worker 边界与 macOS/Windows/Linux 跨平台零回归。
 - 集群内未升级旧节点（`distributed_deployment_capable == false`）在 Web UI 向导与预检中清晰置灰提示升级，不影响旧节点继续承担既有单机推理任务。
 - 不依赖 `starhub-server` 发版顺序。
+
+---
+
+## 8. 快速使用说明
+
+### 8.1 两种部署形态（按需任选）
+
+| 形态 | 适用场景 | 角色分工 |
+|---|---|---|
+| **形态 A：外置 Windows / macOS 主控 + Linux 算力节点** | 办公机统一纳管机房 1/2/4/8 台 Linux GPU 节点 | **主控机**（Windows/macOS）：仅运行控制面、Web UI / CLI 与 AI Gateway，**无需 GPU/Docker，本地不缓存镜像和模型**。<br>**算力节点**（Linux）：实际运行 Docker 推理容器与跨机高速互联（RoCEv2 / InfiniBand / 以太网）。 |
+| **形态 B：纯 Linux 单机 / 多机自控** | 无独立 Windows/macOS 控制机，直接在 Linux 算力机操作 | 任选 1 台 Linux 节点兼任主控，其余 Linux 节点仅作算力节点；单台 Linux 也可直接自控部署单模型或多容器共存。 |
+
+> **前提**：Linux 算力节点已安装 Docker 与 GPU 透传环境（NVIDIA Container Toolkit / CDI 或 AMD ROCm）；跨机部署建议具备互通的高速内网（如 RoCEv2 / IB / 以太网）。
+
+### 8.2 安装与启动 CSGLite
+
+#### 主控机（Windows / macOS，或形态 B 中的 Linux 主控节点）
+1. **安装并确认服务已运行**：
+   - 桌面版打开应用即自动启动后台服务（默认 Web UI / API 端口 `:11435`，集群控制端口 `:11438`）；命令行安装完成后也已自动启动，可执行 `csghub-lite ps` 确认；仅在未启动时执行 `csghub-lite start`（前台调试用 `csghub-lite serve`）。
+2. **导入企业版（EE）License**（**主控机与所有参与分布式部署的 Linux 节点均需导入**，否则未激活 EE 的节点在向导中会置灰不可选）：
+   - **Web UI**：打开 `http://localhost:11435` →「设置 → **License**」→ 导入 `.license` 文件；
+   - **CLI**：
+     ```sh
+     csghub-lite license install /path/to/csglite.license
+     ```
+
+#### Linux 算力节点（1 台或多台）
+1. **安装 Linux 版 CSGLite**（安装脚本末尾会自动在后台启动服务；仅跑容器化集群时推荐加 `--no-engine`，跳过本地 `llama.cpp` 下载）：
+   ```sh
+   curl -fsSL https://hub.opencsg.com/csghub-lite/install.sh | sh -s -- --no-engine
+   csghub-lite ps   # 确认后台服务已运行，无需再手动执行 serve
+   ```
+2. **按需配置启动环境变量并重启（可选）**：
+   - 若无需直挂宿主机本地目录或改端口，**直接跳过此步**；
+   - 若需要允许直挂宿主机已有模型目录（如 `/data/models`）或自定义集群参数，带环境变量重启后台服务即可：
+     ```sh
+     CSGHUB_LITE_DOCKER_MODEL_DIRS=/data/models csghub-lite restart
+     ```
+   > **常用可选环境变量**（安全白名单不写入 `config.json`，若需宿主机重启后自动生效，请写入 shell profile 或 systemd 服务配置）：
+   > - `CSGHUB_LITE_DOCKER_MODEL_DIRS=/data/models:/mnt/models`：允许 `local_path` 只读直挂的宿主机目录白名单（仅节点本地配置，不可远程修改）；
+   > - `CSGHUB_LITE_CLUSTER_ADDR=:11438`：自定义集群 mTLS 监听端口；
+   > - `CSGHUB_LITE_CLUSTER_SEEDS=10.x.x.1:11438`：局域网禁用 mDNS 时显式指定种子节点地址。
+3. **导入企业版 License**：
+   ```sh
+   csghub-lite license install /path/to/csglite.license
+   ```
+
+### 8.3 组建集群并授权主控管理（一次性配置）
+
+1. **主控创建集群**：
+   - **Web UI**：进入「集群」→ 点击「创建集群」；
+   - **CLI**：
+     ```sh
+     csghub-lite cluster create --name my-gpu-cluster
+     ```
+     命令会输出一次性 Join Token（也可在 Web UI 复制）。
+2. **Linux 算力节点加入集群**（二选一）：
+   - **Token 加入**（在每台 Linux 节点执行；若局域网禁用 mDNS 或跨子网，追加 `--address <主控IP>:11438`）：
+     ```sh
+     csghub-lite cluster join <JOIN_TOKEN>
+     # 跨网段或无 mDNS 时：
+     csghub-lite cluster join <JOIN_TOKEN> --address <主控IP>:11438
+     ```
+   - **邀请码配对**（适合 Web UI 操作）：在 Linux 节点执行 `csghub-lite cluster code` 获取 8 位配对码（节点 UUID 可在对应机器执行 `csghub-lite cluster status` 查看），在主控 Web UI「集群 → 发现的节点」发起邀请，或执行：
+     ```sh
+     csghub-lite cluster invite <LINUX_NODE_UUID> <CODE> --address <Linux节点IP>:11438
+     ```
+3. **节点授权主控管理**（外置主控或多机场景；纯 Linux 本机自控默认已授权）：
+   - **Web UI**：在各 Linux 节点的「集群 → 设置 → **本节点管理方式 → 部署控制节点**」中选择当前主控并保存；
+   - **无浏览器 SSH 节点（本机直接执行，`<主控节点UUID>` 可在主控机执行 `csghub-lite cluster status` 查看）**：
+     ```sh
+     curl -X PUT http://127.0.0.1:11435/api/cluster/settings \
+       -H "Content-Type: application/json" \
+       -d '{"managed_by":"<主控节点UUID>"}'
+     ```
+4. **验证节点就绪**（在主控执行）：
+   ```sh
+   csghub-lite cluster status
+   csghub-lite cluster capabilities
+   ```
+   确认参与计算的 Linux 节点显示 `healthy`、`Docker+GPU ready`（多机高速网卡显示 `RDMA ready`）。
+
+### 8.4 配置并部署模型（只需在主控端操作）
+
+节点入群后，镜像拉取、模型下载、跨机同步与容器启停均由主控下发至 Linux 节点后台完成。
+
+#### 方式一：Web UI 3 步一键部署向导（推荐）
+打开主控 Web UI `http://localhost:11435` →「集群」→「分布式集群」→ 点击 **`+ 新建分布式部署`**：
+
+1. **第 1 步 — 节点与拓扑**
+   - 填写**部署名称**（如 `qwen3-tp2`）；
+   - 选择**推理引擎**：`vLLM` 或 `SGLang`（`vLLM` 多机模式默认 `Auto`：单机直启 `vllm serve`，多机自动启用 Ray，也可显式选 `Headless`）；
+   - 选择**服务类型**：`Chat / Completion` 或 `Embedding`；
+   - 设置**张量并行 `TP`** / **流水线并行 `PP`**（如 2 台单卡机填 `TP=2, PP=1`）；
+   - 按顺序勾选参与的 Linux 节点（第 1 个为 `Head Rank 0`，其余为 `Worker`）。
+2. **第 2 步 — 镜像版本、模型地址与高级参数**
+   - **Docker 镜像地址与来源**：
+     - `Public / Private Registry`：直接填镜像与 tag（如 x86_64 常用 `vllm/vllm-openai:latest`、`lmsysorg/sglang:latest`，ARM64 / Blackwell 如 GB10 可用 `nvcr.io/nvidia/vllm:26.01-py3`、`lmsysorg/sglang:spark`，或私有 Harbor 地址）；私有仓库可填一次性内存凭据（不落盘）。
+     - `LAN HTTP(S) Archive`：填内网 `.tar`/`.tar.gz`/`.tar.zst` 归档 URL，节点流式下载并 `docker load`。
+     - `Cluster Peer Node`：指定（或自动发现）已有该镜像的集群节点，经高速内网流式分发到其他节点。
+     - `Local Cached Image`：直接使用节点本地已有镜像，不联网拉取。
+   - **模型版本与来源**：
+     - `Public Registry`：选择 `OpenCSG`、`ModelScope` 或 `HuggingFace`，填写仓库名（如 `Qwen/Qwen2.5-0.5B-Instruct`、`Qwen/Qwen3-0.6B`）；若节点已下载过同名模型会自动复用，多机部署时由 1 台拉取后经内网 Peer 级联同步（`1 → 2 → 4 → 8`）到其余节点。
+     - `Private / LAN Mirror`：填自定义内网 Mirror Base URL 或 HTTP 归档地址。
+     - `Cluster Source Node`：从指定已有模型的集群节点同步。
+     - `Whitelisted Local Directory`：填节点白名单内已有模型绝对路径（如 `/data/models/Qwen3-32B`），只读零拷贝直挂进容器 `/models`。
+   - **高级运行时参数（按需展开）**：
+     - **显存占比（`gpu_memory_utilization`）**：单机独占可填 `0.6–0.85`；**单机双容器共存**建议按需拆分（如两个容器各 `0.15`–`0.45`，总和 ≤ `0.95`）。
+     - **引擎自定义启动参数（`ExtraArgs`）**：Web UI 中用**空格分隔**（如 `--max-model-len 4096 --reasoning-parser qwen3`）；CLI 中用 `--arg` 逐个参数重复传入（`--arg --max-model-len --arg 4096`）。
+     - **自定义环境变量（`ExtraEnv`）**：Web UI 中**每行一条 `KEY=VALUE`**（CLI 用 `--env KEY=VALUE`），例如多机剩余显存不均运行 SGLang 时添加 `SGL_DISABLE_TP_MEMORY_INBALANCE_CHECK=1`，或覆盖自动推导的 `NCCL_*` / `GLOO_*`。
+3. **第 3 步 — 实时预检与一键启动**
+   - 点击「执行实时预检」：并发校验各节点授权、Docker/GPU、CPU 架构一致、磁盘与显存配额、端口占用，多机时自动按轨优选高速互联子网并执行真实 TCP 互通测试；
+   - 预检通过后点击「一键启动部署」，在列表卡片实时查看各节点镜像/模型同步进度与就绪状态。
+
+#### 方式二：CLI 4 类高频场景命令速查（均在主控机执行）
+
+> - 先通过 `csghub-lite cluster status` 获取各 Linux 节点的 `<NODE1_UUID>`、`<NODE2_UUID>`。
+> - 下方镜像地址请按节点架构选择（x86_64 常用 `vllm/vllm-openai:latest`、`lmsysorg/sglang:latest`；ARM64 / GB10 可用 `nvcr.io/nvidia/vllm:26.01-py3`、`lmsysorg/sglang:spark` 或内网私有镜像）。
+> - 任一部署命令把 `create` 换成 `preflight` 即可先单独执行实时预检（`csghub-lite cluster dist preflight ...`），确认无阻断项后再创建。
+
+1. **单 Linux 跑单模型（外置 Windows/macOS 控单 Linux 或纯 Linux 单机相同）**：
+   ```sh
+   csghub-lite cluster dist create \
+     --name qwen25-vllm \
+     --engine vllm \
+     --image vllm/vllm-openai:latest \
+     --model-source registry --artifact-source opencsg --model Qwen/Qwen2.5-0.5B-Instruct \
+     --nodes <NODE1_UUID> --tp 1 --gpu-mem 0.35 \
+     --arg --max-model-len --arg 4096
+   ```
+   *(若从 ModelScope 拉取，将 `--artifact-source opencsg` 改为 `--artifact-source modelscope` 即可。)*
+
+2. **单 Linux 双容器共存（如 vLLM + SGLang 同机运行）**：
+   在场景 1 基础上继续部署第 2 个模型（系统会自动错开服务端口 `:18000` / `:18001`，并在预检中校验累计显存占比 ≤ `95%`）：
+   ```sh
+   csghub-lite cluster dist create \
+     --name qwen3-sglang \
+     --engine sglang \
+     --image lmsysorg/sglang:latest \
+     --model-source registry --artifact-source opencsg --model Qwen/Qwen3-0.6B \
+     --nodes <NODE1_UUID> --tp 1 --gpu-mem 0.35 \
+     --arg --context-length --arg 4096 --arg --reasoning-parser --arg qwen3
+   ```
+
+3. **2 台（或 4/8 台）Linux 多机分布式并行（`TP=2`，自动选 RoCEv2 / IB / 以太网）**：
+   ```sh
+   csghub-lite cluster dist create \
+     --name qwen-2node-tp2 \
+     --engine vllm --vllm-mode auto \
+     --image vllm/vllm-openai:latest \
+     --model-source registry --artifact-source opencsg --model Qwen/Qwen2.5-0.5B-Instruct \
+     --nodes <NODE1_UUID>,<NODE2_UUID> --tp 2 --gpu-mem 0.25 \
+     --arg --max-model-len --arg 4096
+   ```
+   *(说明：`--model-source registry` 在多机部署时，会自动由 1 台节点下载模型后经高速内网 Peer 级联同步（`1 → 2 → 4 → 8`）给其余节点；Docker 镜像默认按 `--image-source registry` 各节点拉取或复用本地缓存，若希望由已有镜像的节点经内网流式分发给其余节点，指定 `--image-source peer` 即可。)*
+
+4. **直挂宿主机已有大模型与本地镜像（零下载、零拷贝）**：
+   ```sh
+   csghub-lite cluster dist create \
+     --name local-large-model \
+     --engine vllm \
+     --image vllm/vllm-openai:latest --image-source local --pull-policy never \
+     --model-source local_path --local-path /data/models/Qwen3-32B \
+     --nodes <NODE1_UUID> --tp 1 --gpu-mem 0.6 \
+     --arg --max-model-len --arg 8192 --arg --trust-remote-code
+   ```
+
+### 8.5 发布到 AI Gateway 与发起推理
+
+1. **发布模型服务**（Web UI 点击部署卡片「发布到 AI Gateway」，或 CLI）：
+   ```sh
+   csghub-lite cluster dist publish <DEPLOYMENT_ID> --service-model my-qwen
+   ```
+   > 若将多个部署组发布到**同一个 `--service-model`**，会自动合并为负载均衡 Provider Pool（`merged: true`）。
+
+2. **通过主控机 OpenAI 兼容接口调用推理**（支持非流式与 `"stream": true` 流式 SSE）：
+   ```sh
+   curl http://127.0.0.1:11435/ai-gateway/v1/chat/completions \
+     -H "Content-Type: application/json" \
+     -d '{
+       "model": "my-qwen",
+       "messages": [{"role": "user", "content": "请简述 Tensor Parallelism 的作用"}],
+       "stream": false
+     }'
+   ```
+
+### 8.6 日常运维与故障排查
+
+```sh
+csghub-lite cluster dist ls                                # 查看所有分布式部署状态
+csghub-lite cluster dist show <DEPLOYMENT_ID>              # 查看拓扑、端口、各节点详情
+csghub-lite cluster dist logs <DEPLOYMENT_ID> --tail 100   # 聚合查看 Head + Worker 脱敏日志
+csghub-lite cluster dist stop <DEPLOYMENT_ID>              # 优雅停止整组容器
+csghub-lite cluster dist start <DEPLOYMENT_ID>             # 重新启动已停止/失败的部署
+csghub-lite cluster dist rm <DEPLOYMENT_ID>                # 彻底删除部署并清理容器与缓存
+```
+
+- **外置主控重启**：重启主控机 `csghub-lite` 后自动无感接管远端运行中的 Linux 容器，推理不中断。
+- **算力节点重启**：开启 `auto_recover`（默认开启）且 EE 授权有效时，节点重启后自动按组重新拉起。
+- **License 过期安全保障**：过期后禁止新建/启动/发布，但仍可在主控查看列表、拉取日志、安全停止或删除已有容器。
