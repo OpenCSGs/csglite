@@ -467,32 +467,42 @@ func nodeVRAMHeadroom(st *Status) (freeBytes, totalBytes uint64, minFreeRatio fl
 	return freeBytes, totalBytes, minFreeRatio, label, ok
 }
 
+func formatGPUUtil(u float64) string {
+	if math.Abs(u*100-math.Round(u*100)) > 1e-9 {
+		return strconv.FormatFloat(u, 'f', -1, 64)
+	}
+	return fmt.Sprintf("%.2f", u)
+}
+
 func checkNodeVRAMHeadroom(st *Status, spec DistributedDeploymentSpec, add func(name, status, msg string)) {
 	freeBytes, totalBytes, freeRatio, label, ok := nodeVRAMHeadroom(st)
 	if !ok || totalBytes == 0 {
 		return
 	}
 	reqUtil := effectiveGPUMemoryUtilization(spec)
-	reqLabel := fmt.Sprintf("%.2f", reqUtil)
+	reqStr := formatGPUUtil(reqUtil)
+	reqDesc := fmt.Sprintf("requested gpu_memory_utilization=%s", reqStr)
+	actionVerb := "lower it to"
 	if spec.GPUMemoryUtilization <= 0 {
-		reqLabel += " (engine default)"
+		reqDesc = fmt.Sprintf("engine default gpu_memory_utilization=%s", reqStr)
+		actionVerb = "set gpu_memory_utilization"
 	}
 	freeGiB := float64(freeBytes) / (1 << 30)
 	totalGiB := float64(totalBytes) / (1 << 30)
 	if reqUtil > freeRatio {
 		suggested := math.Floor((freeRatio-0.05+1e-9)*20) / 20
 		if suggested >= 0.05 {
-			add("vram_headroom", "fail", fmt.Sprintf("%s free memory %.1f/%.1f GiB (%.1f%%) is below requested gpu_memory_utilization=%s; lower it to <= %.2f or free GPU memory", label, freeGiB, totalGiB, freeRatio*100, reqLabel, suggested))
+			add("vram_headroom", "fail", fmt.Sprintf("%s free memory %.1f/%.1f GiB (%.1f%%) is below %s; %s <= %.2f or free GPU memory", label, freeGiB, totalGiB, freeRatio*100, reqDesc, actionVerb, suggested))
 		} else {
-			add("vram_headroom", "fail", fmt.Sprintf("%s free memory %.1f/%.1f GiB (%.1f%%) is below requested gpu_memory_utilization=%s; free GPU memory before launching", label, freeGiB, totalGiB, freeRatio*100, reqLabel))
+			add("vram_headroom", "fail", fmt.Sprintf("%s free memory %.1f/%.1f GiB (%.1f%%) is below %s; free GPU memory before launching", label, freeGiB, totalGiB, freeRatio*100, reqDesc))
 		}
 		return
 	}
 	if reqUtil > freeRatio-0.05+1e-9 {
-		add("vram_headroom", "warn", fmt.Sprintf("%s free memory %.1f/%.1f GiB (%.1f%%) leaves tight headroom above gpu_memory_utilization=%s", label, freeGiB, totalGiB, freeRatio*100, reqLabel))
+		add("vram_headroom", "warn", fmt.Sprintf("%s free memory %.1f/%.1f GiB (%.1f%%) leaves tight headroom above %s", label, freeGiB, totalGiB, freeRatio*100, reqDesc))
 		return
 	}
-	add("vram_headroom", "pass", fmt.Sprintf("%s free memory %.1f/%.1f GiB (%.1f%%) satisfies gpu_memory_utilization=%s", label, freeGiB, totalGiB, freeRatio*100, reqLabel))
+	add("vram_headroom", "pass", fmt.Sprintf("%s free memory %.1f/%.1f GiB (%.1f%%) satisfies %s", label, freeGiB, totalGiB, freeRatio*100, reqDesc))
 }
 
 func (m *Manager) checkMemoryAndCoexistence(spec DistributedDeploymentSpec, excludeDeploymentID string, nodes []DistributedPreflightNodeResult, addCheck func(name, status, msg string)) {
@@ -502,10 +512,7 @@ func (m *Manager) checkMemoryAndCoexistence(spec DistributedDeploymentSpec, excl
 	owned := m.deployments.listDistributed(true)
 	if len(spec.Nodes) == 1 {
 		targetUUID := spec.Nodes[0].NodeUUID
-		reqUtil := spec.GPUMemoryUtilization
-		if reqUtil <= 0 {
-			reqUtil = 0.90
-		}
+		reqUtil := effectiveGPUMemoryUtilization(spec)
 		usedUtil := 0.0
 		activeCount := 0
 		for _, existing := range owned {
@@ -515,11 +522,7 @@ func (m *Manager) checkMemoryAndCoexistence(spec DistributedDeploymentSpec, excl
 			for _, en := range existing.Spec.Nodes {
 				if en.NodeUUID == targetUUID {
 					activeCount++
-					u := existing.Spec.GPUMemoryUtilization
-					if u <= 0 {
-						u = 0.90
-					}
-					usedUtil += u
+					usedUtil += effectiveGPUMemoryUtilization(existing.Spec)
 				}
 			}
 		}

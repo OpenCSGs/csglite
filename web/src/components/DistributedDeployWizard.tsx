@@ -185,6 +185,13 @@ function suggestedGPUUtilCeiling(freeRatio: number): number | null {
   return val >= 0.05 ? Number(val.toFixed(2)) : null;
 }
 
+function formatGPUUtil(n: number): string {
+  if (Math.abs(n * 100 - Math.round(n * 100)) > 1e-9) {
+    return String(Number(n.toFixed(4)));
+  }
+  return n.toFixed(2);
+}
+
 export function DistributedDeployWizard({
   view,
   initialDeployment,
@@ -1220,8 +1227,8 @@ export function DistributedDeployWizard({
                       }}
                       placeholder={
                         vramBottleneck && suggestedGPUUtilCeiling(vramBottleneck.freeRatio) !== null
-                          ? String(suggestedGPUUtilCeiling(vramBottleneck.freeRatio))
-                          : "0.85"
+                          ? suggestedGPUUtilCeiling(vramBottleneck.freeRatio)!.toFixed(2)
+                          : (engine === "sglang" ? 0.85 : 0.9).toFixed(2)
                       }
                       class={`w-full rounded-lg border bg-white px-2.5 py-1.5 text-xs focus:outline-none ${
                         !parsedGpuMem.valid
@@ -1234,6 +1241,11 @@ export function DistributedDeployWizard({
                     {!parsedGpuMem.valid && (
                       <p class="mt-1 text-[11px] text-red-600">{t("cluster.distGPUMemRangeError")}</p>
                     )}
+                    {!parsedGpuMem.provided && !vramExceeded && (
+                      <p class="mt-1 text-[11px] text-gray-500">
+                        {t("cluster.distVRAMDefaultHint", formatGPUUtil(parsedGpuMem.value))}
+                      </p>
+                    )}
                     {vramBottleneck && (
                       <div class="mt-1 space-y-0.5 text-[11px]">
                         {(() => {
@@ -1241,9 +1253,7 @@ export function DistributedDeployWizard({
                           const totalGiB = (vramBottleneck.totalBytes / 1024 ** 3).toFixed(1);
                           const pct = (vramBottleneck.freeRatio * 100).toFixed(1);
                           const ceil = suggestedGPUUtilCeiling(vramBottleneck.freeRatio);
-                          const reqText = parsedGpuMem.provided
-                            ? parsedGpuMem.value.toFixed(2)
-                            : t("cluster.distEngineDefaultValue", parsedGpuMem.value.toFixed(2));
+                          const valText = formatGPUUtil(parsedGpuMem.value);
                           return (
                             <>
                               <p class="text-gray-500">
@@ -1253,9 +1263,13 @@ export function DistributedDeployWizard({
                               </p>
                               {vramExceeded && (
                                 <p class="font-medium text-amber-800">
-                                  {ceil !== null
-                                    ? t("cluster.distVRAMExceeded", reqText, vramBottleneck.nodeName, pct, ceil.toFixed(2))
-                                    : t("cluster.distVRAMExceededLow", reqText, vramBottleneck.nodeName, pct)}
+                                  {parsedGpuMem.provided
+                                    ? ceil !== null
+                                      ? t("cluster.distVRAMExceeded", valText, vramBottleneck.nodeName, pct, ceil.toFixed(2))
+                                      : t("cluster.distVRAMExceededLow", valText, vramBottleneck.nodeName, pct)
+                                    : ceil !== null
+                                    ? t("cluster.distVRAMDefaultExceeded", valText, vramBottleneck.nodeName, pct, ceil.toFixed(2))
+                                    : t("cluster.distVRAMDefaultExceededLow", valText, vramBottleneck.nodeName, pct)}
                                 </p>
                               )}
                             </>
