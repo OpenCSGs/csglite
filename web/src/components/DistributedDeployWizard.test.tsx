@@ -241,9 +241,9 @@ describe("DistributedDeployWizard", () => {
     expect(root.textContent).toContain("Leaving this empty uses the engine default (0.90)");
     expect(root.textContent).toContain("0.15");
 
-    // Placeholder matches 2-decimal ceiling and typing an explicit value within free VRAM (0.15) clears warning.
+    // Input stays blank (no numeric placeholder) so users don't confuse placeholder with default; typing 0.15 clears warning.
     const gpuInput = Array.from(root.querySelectorAll("details input[type='text']"))[0] as HTMLInputElement;
-    expect(gpuInput.placeholder).toBe("0.15");
+    expect(gpuInput.placeholder).toBe("");
     await act(async () => {
       gpuInput.value = "0.15";
       gpuInput.dispatchEvent(new Event("input", { bubbles: true }));
@@ -262,7 +262,7 @@ describe("DistributedDeployWizard", () => {
     expect(root.textContent).toContain("Entered 0.248 exceeds GB10T02-N03 free VRAM");
   });
 
-  it("updates empty-field engine default hint and placeholder when switching between vLLM and SGLang", async () => {
+  it("updates empty-field engine default hint when switching between vLLM and SGLang", async () => {
     // 88% free VRAM: exceeds vLLM default (0.90) -> warns, fits SGLang default (0.85) -> neutral hint.
     const view = makeBaseView({
       members: [
@@ -300,7 +300,7 @@ describe("DistributedDeployWizard", () => {
     expect(root.textContent).toContain("Leaving this empty uses the engine default (0.90)");
     expect(root.textContent).toContain("VRAM Warning");
     const gpuInput = Array.from(root.querySelectorAll("details input[type='text']"))[0] as HTMLInputElement;
-    expect(gpuInput.placeholder).toBe("0.80");
+    expect(gpuInput.placeholder).toBe("");
 
     // Go back to Step 1, switch engine to SGLang (default 0.85 <= 88% free), return to Step 2.
     const backBtn = Array.from(root.querySelectorAll("button")).find(b => b.textContent?.trim() === "Back");

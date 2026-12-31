@@ -187,7 +187,7 @@ function suggestedGPUUtilCeiling(freeRatio: number): number | null {
 
 function formatGPUUtil(n: number): string {
   if (Math.abs(n * 100 - Math.round(n * 100)) > 1e-9) {
-    return String(Number(n.toFixed(4)));
+    return String(n);
   }
   return n.toFixed(2);
 }
@@ -1225,11 +1225,6 @@ export function DistributedDeployWizard({
                         setGpuMem((e.target as HTMLInputElement).value);
                         if (error) setError("");
                       }}
-                      placeholder={
-                        vramBottleneck && suggestedGPUUtilCeiling(vramBottleneck.freeRatio) !== null
-                          ? suggestedGPUUtilCeiling(vramBottleneck.freeRatio)!.toFixed(2)
-                          : (engine === "sglang" ? 0.85 : 0.9).toFixed(2)
-                      }
                       class={`w-full rounded-lg border bg-white px-2.5 py-1.5 text-xs focus:outline-none ${
                         !parsedGpuMem.valid
                           ? "border-red-400 bg-red-50/30 focus:border-red-500"
