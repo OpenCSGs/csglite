@@ -1997,10 +1997,22 @@ func TestCheckNodeVRAMHeadroomUMAAndDiscreteGPUs(t *testing.T) {
 	if len(checks) != 1 || checks[0].Status != "fail" || !strings.Contains(checks[0].Message, "<= 0.15") {
 		t.Fatalf("GB10 0.30 checks = %+v, want fail recommending <= 0.15", checks)
 	}
-	// Omitting gpu_memory_utilization defaults to 0.90 (vLLM) and must fail.
+	// Omitting gpu_memory_utilization defaults to 0.90 (vLLM) / 0.85 (SGLang) and must fail with engine-default wording.
 	checksDefault := runCheck(gb10, DistributedDeploymentSpec{Engine: "vllm"})
-	if len(checksDefault) != 1 || checksDefault[0].Status != "fail" || !strings.Contains(checksDefault[0].Message, "0.90 (engine default)") {
-		t.Fatalf("GB10 default checks = %+v, want fail for 0.90 default", checksDefault)
+	if len(checksDefault) != 1 || checksDefault[0].Status != "fail" || !strings.Contains(checksDefault[0].Message, "engine default gpu_memory_utilization=0.90") || !strings.Contains(checksDefault[0].Message, "set gpu_memory_utilization <= 0.15") {
+		t.Fatalf("GB10 vLLM default checks = %+v, want fail for 0.90 engine default", checksDefault)
+	}
+	checksSGLangDefault := runCheck(gb10, DistributedDeploymentSpec{Engine: "sglang"})
+	if len(checksSGLangDefault) != 1 || checksSGLangDefault[0].Status != "fail" || !strings.Contains(checksSGLangDefault[0].Message, "engine default gpu_memory_utilization=0.85") {
+		t.Fatalf("GB10 SGLang default checks = %+v, want fail for 0.85 engine default", checksSGLangDefault)
+	}
+	// Explicit 3-decimal value (0.305 on 30.4% free) must not round down to 0.30 in the error message.
+	node304 := &Status{
+		GPUs: []GPUStatus{{Index: 0, Name: "A100", VRAMTotal: 100000 << 20, VRAMUsed: 69600 << 20, UsageKnown: true}},
+	}
+	checksPrec := runCheck(node304, DistributedDeploymentSpec{Engine: "vllm", GPUMemoryUtilization: 0.305})
+	if len(checksPrec) != 1 || checksPrec[0].Status != "fail" || !strings.Contains(checksPrec[0].Message, "requested gpu_memory_utilization=0.305") {
+		t.Fatalf("3-decimal precision checks = %+v, want fail citing 0.305", checksPrec)
 	}
 	// Requesting 0.22 is below 24.7% but within 5% margin -> warn.
 	checksWarn := runCheck(gb10, DistributedDeploymentSpec{Engine: "vllm", GPUMemoryUtilization: 0.22})

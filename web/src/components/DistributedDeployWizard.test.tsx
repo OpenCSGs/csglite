@@ -233,12 +233,97 @@ describe("DistributedDeployWizard", () => {
     const repoInput = root.querySelector('input[list="csglite-cluster-existing-models"]') as HTMLInputElement;
     expect(repoInput.value).toBe("Qwen/Qwen2.5-0.5B-Instruct");
 
-    // Advanced options auto-open with VRAM warning because 24.7% free < default 0.90.
+    // Advanced options auto-open with engine-default VRAM warning because 24.7% free < default 0.90.
     const detailsEl = root.querySelector("details") as HTMLDetailsElement;
     expect(detailsEl.open).toBe(true);
     expect(root.textContent).toContain("VRAM Warning");
     expect(root.textContent).toContain("GB10T02-N03");
+    expect(root.textContent).toContain("Leaving this empty uses the engine default (0.90)");
     expect(root.textContent).toContain("0.15");
+
+    // Input stays blank (no numeric placeholder) so users don't confuse placeholder with default; typing 0.15 clears warning.
+    const gpuInput = Array.from(root.querySelectorAll("details input[type='text']"))[0] as HTMLInputElement;
+    expect(gpuInput.placeholder).toBe("");
+    await act(async () => {
+      gpuInput.value = "0.15";
+      gpuInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await flush();
+    expect(root.textContent).not.toContain("VRAM Warning");
+    expect(root.textContent).not.toContain("Leaving this empty uses the engine default");
+
+    // Typing an explicit 3-decimal value above 24.7% free (0.248) preserves precision in warning text.
+    await act(async () => {
+      gpuInput.value = "0.248";
+      gpuInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await flush();
+    expect(root.textContent).toContain("VRAM Warning");
+    expect(root.textContent).toContain("Entered 0.248 exceeds GB10T02-N03 free VRAM");
+  });
+
+  it("updates empty-field engine default hint when switching between vLLM and SGLang", async () => {
+    // 88% free VRAM: exceeds vLLM default (0.90) -> warns, fits SGLang default (0.85) -> neutral hint.
+    const view = makeBaseView({
+      members: [
+        {
+          uuid: "n1",
+          name: "gpu-88",
+          local: true,
+          online: true,
+          health: "healthy",
+          status: {
+            distributed_deployment_capable: true,
+            arch: "amd64",
+            model_source: { server_url: "https://hub.opencsg.com" },
+            gpus: [{ index: 0, name: "A100", vram_total: 100 * 1024 ** 3, vram_used: 12 * 1024 ** 3, shared_memory: false, usage_known: true, throttled: false }],
+          } as unknown as ClusterView["members"][0]["status"],
+        },
+      ],
+    });
+
+    render(<DistributedDeployWizard view={view} onClose={vi.fn()} onCreated={vi.fn()} />, root);
+    await flush();
+
+    const nameInput = root.querySelector('input[type="text"]') as HTMLInputElement;
+    await act(async () => {
+      nameInput.value = "engine-switch";
+      nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const nextBtn = Array.from(root.querySelectorAll("button")).find(b => b.textContent?.trim() === "Next");
+    await act(async () => {
+      nextBtn!.click();
+    });
+    await flush();
+
+    // vLLM default 0.90 > 88% free -> default-exceeded warning.
+    expect(root.textContent).toContain("Leaving this empty uses the engine default (0.90)");
+    expect(root.textContent).toContain("VRAM Warning");
+    const gpuInput = Array.from(root.querySelectorAll("details input[type='text']"))[0] as HTMLInputElement;
+    expect(gpuInput.placeholder).toBe("");
+
+    // Go back to Step 1, switch engine to SGLang (default 0.85 <= 88% free), return to Step 2.
+    const backBtn = Array.from(root.querySelectorAll("button")).find(b => b.textContent?.trim() === "Back");
+    await act(async () => {
+      backBtn!.click();
+    });
+    await flush();
+
+    const engineSelect = root.querySelector("select") as HTMLSelectElement;
+    await act(async () => {
+      engineSelect.value = "sglang";
+      engineSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+
+    const nextBtnAgain = Array.from(root.querySelectorAll("button")).find(b => b.textContent?.trim() === "Next");
+    await act(async () => {
+      nextBtnAgain!.click();
+    });
+    await flush();
+
+    expect(root.textContent).not.toContain("VRAM Warning");
+    expect(root.textContent).toContain("Leaving this empty uses the engine default (0.85).");
   });
 
   it("supports editing a stopped deployment, preserving non-UI fields, and saving & restarting", async () => {
