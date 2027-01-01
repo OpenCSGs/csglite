@@ -1,6 +1,6 @@
 module github.com/opencsgs/csglite
 
-go 1.24.2
+go 1.26.0
 
 require (
 	github.com/charmbracelet/x/xpty v0.1.3
@@ -12,8 +12,8 @@ require (
 	github.com/pion/opus v0.1.1-0.20260914225119-00c5c6e17c7e
 	github.com/pion/webrtc/v4 v4.2.20
 	github.com/spf13/cobra v1.10.2
-	golang.org/x/net v0.50.0
-	golang.org/x/sys v0.41.0
+	golang.org/x/net v0.64.0
+	golang.org/x/sys v0.50.0
 	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.38.2
 )
@@ -45,7 +45,7 @@ require (
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/spf13/pflag v1.0.9 // indirect
 	github.com/wlynxg/anet v0.0.5 // indirect
-	golang.org/x/crypto v0.48.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
 	golang.org/x/exp v0.0.0-20250620022241-b7579e27df2b // indirect
 	golang.org/x/time v0.14.0 // indirect
 	modernc.org/libc v1.66.3 // indirect
